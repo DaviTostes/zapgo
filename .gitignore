@@ -1,0 +1,7 @@
+/zapgo
+/.smoke*/
+/.probe*/
+*.db
+*.db-shm
+*.db-wal
+*.log
