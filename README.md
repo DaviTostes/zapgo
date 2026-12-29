@@ -170,7 +170,8 @@ os dados já presentes em `app.db`. Combine com
 - **Mídia**: vídeos não-MP4 são convertidos com ffmpeg antes do envio.
 - **i18n**: pendente (UI em pt-BR).
 - **Recibos de leitura de grupo**: só o contador local é zerado.
-- **Histórico**: apenas o que o celular envia no `HistorySync`.
+- **Histórico**: apenas o que o celular envia no `HistorySync` e o que é
+  compartilhado por quem adiciona você a um grupo.
 
 ## Aviso
 

@@ -19,6 +19,7 @@ const (
 	EventIncomingCall   EventType = "incoming-call"
 	EventCallState      EventType = "call-state"
 	EventStickers       EventType = "stickers"
+	EventHistory        EventType = "history"
 )
 
 // Event é um evento normalizado. Só os campos relevantes ao Type são preenchidos.

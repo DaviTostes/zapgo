@@ -85,6 +85,9 @@ func classify(msg *waE2E.Message) (kind, text, caption string, skip bool) {
 		// Edição/revogação entram no M3.
 		return "", "", "", true
 
+	case msg.GetMessageHistoryBundle() != nil || msg.GetMessageHistoryNotice() != nil:
+		return "", "", "", true
+
 	case msg.GetReactionMessage() != nil:
 		return "", "", "", true
 

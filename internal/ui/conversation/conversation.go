@@ -658,6 +658,23 @@ func (s *Screen) Open(chat store.Chat) {
 	go s.mgr.EnsureAvatar(chat.JID)
 }
 
+func (s *Screen) Reload(chatJID string) {
+	if chatJID == "" || chatJID != s.chat.JID {
+		return
+	}
+	s.stopAudio()
+	s.bubbles = map[string]*bubble{}
+	s.mediaCache = map[string]store.Media{}
+	s.reactionCache = map[string][]store.Reaction{}
+	s.mentionCache = map[string][]string{}
+	s.scroll.SetUpdatesEnabled(false)
+	s.container.SetUpdatesEnabled(false)
+	s.resetMessages()
+	s.loadInitial()
+	s.container.SetUpdatesEnabled(true)
+	s.scroll.SetUpdatesEnabled(true)
+}
+
 // OpenAt abre a conversa posicionada em uma mensagem específica.
 func (s *Screen) OpenAt(chat store.Chat, messageID string) {
 	target, err := s.mgr.Message(messageID)
