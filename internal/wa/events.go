@@ -316,7 +316,7 @@ func (m *Manager) handleMessage(evt *events.Message) {
 	if evt.RawMessage != nil {
 		evt.UnwrapRaw()
 	}
-	if m.applySpecial(evt, true) {
+	if m.handleGroupHistory(evt) || m.applySpecial(evt, true) {
 		return
 	}
 

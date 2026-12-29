@@ -943,6 +943,9 @@ func (a *App) handleEventNow(ev wa.Event) {
 		if ev.Progress >= 100 {
 			a.chatlist.Refresh()
 		}
+	case wa.EventHistory:
+		a.chatlist.Refresh()
+		a.conversation.Reload(ev.ChatJID)
 	case wa.EventRefresh:
 		a.chatlist.Refresh()
 		if jid := a.conversation.ChatJID(); jid != "" {

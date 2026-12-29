@@ -1506,6 +1506,17 @@ func (s *Screen) Open(chat store.Chat) {
 	go s.mgr.EnsureAvatar(chat.JID)
 }
 
+func (s *Screen) Reload(chatJID string) {
+	if chatJID == "" || chatJID != s.chat.JID {
+		return
+	}
+	// Descarta cargas em andamento, que duplicariam a página recarregada.
+	s.openGen++
+	s.clearMessagesState()
+	s.resetMessages()
+	s.loadInitial()
+}
+
 // OpenAt abre a conversa posicionada em uma mensagem específica.
 func (s *Screen) OpenAt(chat store.Chat, messageID string) {
 	s.Open(chat)
