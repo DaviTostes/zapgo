@@ -587,6 +587,9 @@ func (a *App) handleEvent(ev wa.Event) {
 				debug.FreeOSMemory()
 			}()
 		}
+	case wa.EventHistory:
+		a.chatlist.Refresh()
+		a.conversation.Reload(ev.ChatJID)
 	case wa.EventRefresh:
 		a.chatlist.Refresh()
 		if jid := a.conversation.ChatJID(); jid != "" {

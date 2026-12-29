@@ -160,7 +160,7 @@ func (m *Manager) onConnected() {
 
 // handleMessage persiste e publica uma mensagem recebida.
 func (m *Manager) handleMessage(evt *events.Message) {
-	if m.applySpecial(evt, true) {
+	if m.handleGroupHistory(evt) || m.applySpecial(evt, true) {
 		return
 	}
 
