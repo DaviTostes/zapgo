@@ -20,6 +20,11 @@ func (m *Manager) SendText(ctx context.Context, chatJID, text string) (store.Mes
 
 // SendTextQuoted envia texto respondendo a outra mensagem.
 func (m *Manager) SendTextQuoted(ctx context.Context, chatJID, text, quotedID string) (store.Message, error) {
+	return m.SendTextQuotedMentions(ctx, chatJID, text, quotedID, nil)
+}
+
+// SendTextQuotedMentions envia texto com citação e menções.
+func (m *Manager) SendTextQuotedMentions(ctx context.Context, chatJID, text, quotedID string, mentions []string) (store.Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return store.Message{}, errors.New("mensagem vazia")
@@ -37,23 +42,44 @@ func (m *Manager) SendTextQuoted(ctx context.Context, chatJID, text, quotedID st
 		return store.Message{}, fmt.Errorf("conversa inválida: %w", err)
 	}
 
-	var outgoing *waE2E.Message
+	var quotedMessage store.Message
+	var info *waE2E.ContextInfo
 	if quotedID != "" {
 		quoted, err := m.db.GetMessage(quotedID)
 		if err != nil {
 			return store.Message{}, fmt.Errorf("mensagem citada não encontrada: %w", err)
 		}
+		quotedMessage = quoted
 
-		info := &waE2E.ContextInfo{StanzaID: proto.String(quotedID)}
+		info = &waE2E.ContextInfo{StanzaID: proto.String(quotedID)}
 		if strings.HasSuffix(chatJID, "@g.us") && quoted.SenderJID != "" {
 			info.Participant = proto.String(quoted.SenderJID)
 		}
-		outgoing = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text:        proto.String(text),
-			ContextInfo: info,
-		}}
-	} else {
-		outgoing = &waE2E.Message{Conversation: proto.String(text)}
+	}
+	if len(mentions) > 0 {
+		if info == nil {
+			info = &waE2E.ContextInfo{}
+		}
+		info.MentionedJID = append(info.MentionedJID, mentions...)
+	}
+
+	var outgoing *waE2E.Message
+	var linkThumbData []byte
+	if m.PreviewEnabled() && FirstURL(text) != "" {
+		if previewMsg, thumbData := m.buildLinkContext(ctx, text, info); previewMsg != nil {
+			outgoing = previewMsg
+			linkThumbData = thumbData
+		}
+	}
+	if outgoing == nil {
+		if info != nil {
+			outgoing = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:        proto.String(text),
+				ContextInfo: info,
+			}}
+		} else {
+			outgoing = &waE2E.Message{Conversation: proto.String(text)}
+		}
 	}
 
 	resp, err := cs.client.SendMessage(ctx, jid, outgoing)
@@ -71,17 +97,36 @@ func (m *Manager) SendTextQuoted(ctx context.Context, chatJID, text, quotedID st
 		senderJID = cs.client.Store.ID.ToNonAD().String()
 	}
 
+	messageID := string(resp.ID)
+	linkThumb := ""
+	if len(linkThumbData) > 0 && messageID != "" && m.cfg != nil {
+		path := m.linkThumbPath(messageID)
+		if err := writeFileAtomic(path, linkThumbData, 0o600); err == nil {
+			linkThumb = path
+		}
+	}
+
 	msg := store.Message{
-		ID:        string(resp.ID),
-		ChatJID:   chatJID,
-		SenderJID: senderJID,
-		FromMe:    true,
-		Timestamp: ts.UnixMilli(),
-		Kind:      "text",
-		Text:      text,
-		QuotedID:  quotedID,
-		Status:    "sent",
-		ReadLocal: true,
+		ID:           messageID,
+		ChatJID:      chatJID,
+		SenderJID:    senderJID,
+		FromMe:       true,
+		Timestamp:    ts.UnixMilli(),
+		Kind:         "text",
+		Text:         text,
+		QuotedID:     quotedID,
+		Status:       "sent",
+		ReadLocal:    true,
+		QuotedText:   quotedMessage.Content(),
+		QuotedKind:   quotedMessage.Kind,
+		QuotedSender: quotedSenderName(quotedMessage),
+		QuotedFromMe: quotedMessage.FromMe,
+	}
+	if ext := outgoing.GetExtendedTextMessage(); ext != nil && ext.GetMatchedText() != "" {
+		msg.LinkURL = ext.GetMatchedText()
+		msg.LinkTitle = ext.GetTitle()
+		msg.LinkDesc = ext.GetDescription()
+		msg.LinkThumb = linkThumb
 	}
 
 	inserted, err := m.db.InsertMessage(msg)
@@ -89,6 +134,9 @@ func (m *Manager) SendTextQuoted(ctx context.Context, chatJID, text, quotedID st
 		return store.Message{}, err
 	}
 	if inserted {
+		if len(mentions) > 0 {
+			_ = m.db.SetMentions(msg.ID, mentions)
+		}
 		if err := m.db.TouchChat(msg, false, ""); err != nil {
 			return store.Message{}, err
 		}
@@ -119,7 +167,11 @@ func (m *Manager) SendReaction(ctx context.Context, chatJID, messageID, emoji st
 
 	sender := types.EmptyJID
 	if !target.FromMe {
-		sender, _ = types.ParseJID(target.SenderJID)
+		parsedSender, err := types.ParseJID(target.SenderJID)
+		if err != nil || parsedSender.IsEmpty() {
+			return errors.New("remetente da mensagem inválido")
+		}
+		sender = parsedSender
 	}
 
 	outgoing := cs.client.BuildReaction(chat, sender, types.MessageID(messageID), emoji)
@@ -164,10 +216,11 @@ func (m *Manager) EditMessage(ctx context.Context, chatJID, messageID, text stri
 		return fmt.Errorf("editar mensagem: %w", err)
 	}
 
-	if err := m.db.UpdateMessageContent(messageID, text, "", time.Now().UnixMilli()); err != nil {
+	if err := m.db.UpdateMessageText(messageID, text, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	m.emitUpdated(chatJID, messageID)
+	m.emitChat(chatJID)
 	return nil
 }
 
@@ -192,7 +245,24 @@ func (m *Manager) RevokeMessage(ctx context.Context, chatJID, messageID string) 
 		return err
 	}
 	m.emitUpdated(chatJID, messageID)
+	m.emitChat(chatJID)
 	return nil
+}
+
+// DeleteMessageLocal apaga uma mensagem apenas localmente ("Apagar para mim").
+func (m *Manager) DeleteMessageLocal(chatJID, messageID string) error {
+	if err := m.db.DeleteMessageLocal(chatJID, messageID); err != nil {
+		return err
+	}
+	if chatJID != "" {
+		m.emitChat(chatJID)
+	}
+	return nil
+}
+
+// StarredMessages lista mensagens favoritadas (globais ou de uma conversa).
+func (m *Manager) StarredMessages(chatJID string, limit int) ([]store.Message, error) {
+	return m.db.ListStarredMessages(chatJID, limit)
 }
 
 // StarMessage favorita/desfavorita uma mensagem localmente.
@@ -223,6 +293,99 @@ func (m *Manager) GetSetting(key string) (string, error) {
 // SetSetting grava uma configuração.
 func (m *Manager) SetSetting(key, value string) error {
 	return m.db.SetSetting(key, value)
+}
+
+// MarkChatUnread marca a conversa como não lida.
+func (m *Manager) MarkChatUnread(chatJID string) error {
+	if err := m.db.SetChatUnread(chatJID, 1); err != nil {
+		return err
+	}
+	m.emit(Event{Type: EventRefresh})
+	return nil
+}
+
+// MarkAllRead marca todas as conversas como lidas localmente e envia os
+// recibos de leitura em segundo plano.
+func (m *Manager) MarkAllRead() error {
+	targets, err := m.db.MarkAllRead()
+	if err != nil {
+		return err
+	}
+	m.emit(Event{Type: EventRefresh})
+	if len(targets) > 0 {
+		go m.sendAllReadReceipts(targets)
+	}
+	return nil
+}
+
+// sendAllReadReceipts envia os recibos das mensagens marcadas como lidas.
+// Grupos exigem um recibo por remetente, então agrupamos por autor.
+func (m *Manager) sendAllReadReceipts(targets map[string][]store.UnreadRef) {
+	if !m.ReadReceiptsEnabled() {
+		return
+	}
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	if cs == nil || !cs.client.IsConnected() {
+		return
+	}
+
+	for chatJID, refs := range targets {
+		if len(refs) == 0 {
+			continue
+		}
+		chat, err := types.ParseJID(chatJID)
+		if err != nil {
+			continue
+		}
+
+		switch chat.Server {
+		case types.GroupServer:
+			bySender := map[string][]types.MessageID{}
+			for _, ref := range refs {
+				if ref.SenderJID == "" {
+					continue
+				}
+				bySender[ref.SenderJID] = append(bySender[ref.SenderJID], types.MessageID(ref.ID))
+			}
+			for senderJID, ids := range bySender {
+				sender, err := types.ParseJID(senderJID)
+				if err != nil {
+					continue
+				}
+				sendCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				_ = cs.client.MarkRead(sendCtx, ids, time.Now(), chat, sender)
+				cancel()
+			}
+		case types.DefaultUserServer, types.HiddenUserServer:
+			ids := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				ids = append(ids, ref.ID)
+			}
+			m.markRead(chatJID, ids)
+		}
+
+		// Evita uma rajada de recibos quando há muitas conversas não lidas.
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+// ClearChat remove o histórico local da conversa.
+func (m *Manager) ClearChat(chatJID string) error {
+	if err := m.db.ClearChat(chatJID); err != nil {
+		return err
+	}
+	if chat, err := m.db.GetChat(chatJID); err == nil {
+		m.emit(Event{Type: EventChat, Chat: chat})
+	}
+	m.emit(Event{Type: EventRefresh})
+	return nil
+}
+
+// UnreadIDs devolve as mensagens não lidas de uma conversa.
+func (m *Manager) UnreadIDs(chatJID string) ([]string, error) {
+	return m.db.UnreadIncomingIDsFor(chatJID)
 }
 
 // Message carrega uma mensagem pelo ID.
@@ -284,4 +447,15 @@ func (m *Manager) emitUpdated(chatJID, messageID string) {
 		return
 	}
 	m.emit(Event{Type: EventMessageUpdated, ChatJID: chatJID, Message: msg})
+}
+
+// quotedSenderName devolve o nome exibido da mensagem citada.
+func quotedSenderName(m store.Message) string {
+	if m.FromMe {
+		return ""
+	}
+	if name := strings.TrimSpace(m.SenderName); store.MeaningfulName(name) {
+		return name
+	}
+	return ""
 }

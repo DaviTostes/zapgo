@@ -26,7 +26,7 @@ type Config struct {
 func Load() (*Config, error) {
 	dataDir := os.Getenv("ZAPGO_DATA_DIR")
 	if dataDir == "" {
-		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 			dataDir = filepath.Join(xdg, AppName)
 		} else {
 			home, err := os.UserHomeDir()
@@ -35,6 +35,9 @@ func Load() (*Config, error) {
 			}
 			dataDir = filepath.Join(home, ".local", "share", AppName)
 		}
+	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
 	}
 
 	cfg := &Config{

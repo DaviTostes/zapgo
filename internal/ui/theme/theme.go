@@ -67,9 +67,53 @@ type Theme struct {
 }
 
 var (
-	mu      sync.RWMutex
-	current = auroraTheme()
+	mu         sync.RWMutex
+	current    = auroraTheme()
+	allOnce    sync.Once
+	allThemes  []Theme
+	themesByID map[string]Theme
 )
+
+func initCatalog() {
+	allOnce.Do(func() {
+		allThemes = []Theme{
+			auroraTheme(),
+			obsidianTheme(),
+			emeraldTheme(),
+			midnightTheme(),
+			sakuraTheme(),
+			nordTheme(),
+			draculaTheme(),
+			gruvboxTheme(),
+			oceanTheme(),
+			graphiteTheme(),
+			wineTheme(),
+			solarTheme(),
+			amberTheme(),
+			forestTheme(),
+			neonTheme(),
+			coffeeTheme(),
+			volcanoTheme(),
+			nightTheme(),
+			mossTheme(),
+			vaporTheme(),
+			daylightTheme(),
+			roseTheme(),
+			latteTheme(),
+			mintTheme(),
+			sandTheme(),
+			skyTheme(),
+			lavenderTheme(),
+			iceTheme(),
+			peachTheme(),
+			paperTheme(),
+		}
+		themesByID = make(map[string]Theme, len(allThemes))
+		for _, t := range allThemes {
+			themesByID[t.ID] = t
+		}
+	})
+}
 
 // Current devolve o tema ativo.
 func Current() Theme {
@@ -87,48 +131,17 @@ func SetCurrent(t Theme) {
 
 // ByID devolve um tema pelo ID (ou o Aurora).
 func ByID(id string) Theme {
-	for _, t := range All() {
-		if t.ID == id {
-			return t
-		}
+	initCatalog()
+	if t, ok := themesByID[id]; ok {
+		return t
 	}
-	return auroraTheme()
+	return allThemes[0]
 }
 
-// All lista os temas disponíveis.
+// All lista os temas disponíveis (cacheado).
 func All() []Theme {
-	return []Theme{
-		auroraTheme(),
-		obsidianTheme(),
-		emeraldTheme(),
-		midnightTheme(),
-		sakuraTheme(),
-		nordTheme(),
-		draculaTheme(),
-		gruvboxTheme(),
-		oceanTheme(),
-		graphiteTheme(),
-		wineTheme(),
-		solarTheme(),
-		amberTheme(),
-		forestTheme(),
-		neonTheme(),
-		coffeeTheme(),
-		volcanoTheme(),
-		nightTheme(),
-		mossTheme(),
-		vaporTheme(),
-		daylightTheme(),
-		roseTheme(),
-		latteTheme(),
-		mintTheme(),
-		sandTheme(),
-		skyTheme(),
-		lavenderTheme(),
-		iceTheme(),
-		peachTheme(),
-		paperTheme(),
-	}
+	initCatalog()
+	return allThemes
 }
 
 func base(radius, panelRadius int) Theme {
@@ -1401,43 +1414,77 @@ func rgba(hex string, alpha float64) string {
 	return fmt.Sprintf("rgba(%d,%d,%d,%.2f)", r, g, b, alpha)
 }
 
-// BubbleInStyle devolve o QSS da bolha recebida.
-func (t Theme) BubbleInStyle() string {
-	alpha := 0.86
+func quoteGlass(t Theme) string {
 	if t.Light {
-		alpha = 0.92
+		return "rgba(0,0,0,0.045)"
 	}
-	return fmt.Sprintf(
-		"QFrame#bubbleIn { background-color:%s; border:1px solid %s; border-top-left-radius:16px; border-top-right-radius:16px; border-bottom-right-radius:16px; border-bottom-left-radius:4px; } QFrame#bubbleIn QLabel { background:transparent; border:none; }",
-		rgba(t.BubbleIn, alpha), rgba(t.Border, 0.45),
-	)
+	return "rgba(255,255,255,0.07)"
 }
 
-// BubbleOutStyle devolve o QSS da bolha enviada.
-func (t Theme) BubbleOutStyle() string {
-	return fmt.Sprintf(
-		"QFrame#bubbleOut { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 %s,stop:1 %s); border:1px solid %s; border-top-left-radius:16px; border-top-right-radius:16px; border-bottom-left-radius:16px; border-bottom-right-radius:4px; } QFrame#bubbleOut QLabel { background:transparent; border:none; }",
-		rgba(t.BubbleOutFrom, 0.94), rgba(t.BubbleOutTo, 0.94), rgba(t.Accent, 0.40),
-	)
+// AccentText devolve uma cor de texto legível sobre t.Accent.
+func (t Theme) AccentText() string {
+	var r, g, b int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(t.Accent, "#"), "%02x%02x%02x", &r, &g, &b); err != nil {
+		return "#ffffff"
+	}
+	// Luminância relativa aproximada (sRGB).
+	lum := 0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)
+	if lum > 170 {
+		return "#0e1116"
+	}
+	return "#ffffff"
+}
+
+// Warning devolve a cor de aviso (distinta de Danger).
+func (t Theme) Warning() string {
+	if t.Light {
+		return "#d97706"
+	}
+	return "#f59e0b"
+}
+
+// ReadTick devolve a cor do tique duplo lido, com bom contraste em temas claros e escuros.
+func (t Theme) ReadTick() string {
+	if t.Light {
+		return "#0284c7"
+	}
+	return "#8ed7ff"
 }
 
 // QSS gera a folha de estilo completa do tema.
 func (t Theme) QSS(checkIcon, chevronDown, chevronRight string) string {
-	sideAlpha := 0.22
-	headerAlpha := 0.22
-	composerAlpha := 0.58
-	inputAlpha := 0.55
-	chipAlpha := 0.50
-	hoverGlass := "rgba(255,255,255,0.06)"
-	scrollHandle := "rgba(255, 255, 255, 0.16)"
+	sideAlpha := 0.88
+	headerAlpha := 0.88
+	composerAlpha := 0.94
+	inputAlpha := 0.92
+	chipAlpha := 0.88
+	bubbleInGlass := rgba(t.BubbleIn, 0.96)
+	hoverGlass := "rgba(255, 255, 255, 0.06)"
+	scrollHandle := "rgba(255, 255, 255, 0.14)"
+	// Em temas escuros, separação por tom de superfície em vez de bordas claras.
+	surfaceBorder := "none"
+	cardBorder := "none"
+	inputIdleBorder := "1px solid transparent"
+	popupBorder := rgba(t.Border, 0.85)
+	controlBorder := rgba(t.Border, 0.72)
+	divider := rgba(t.Border, 0.55)
+	selectionGlass := rgba(t.Accent, 0.18)
 	if t.Light {
-		sideAlpha = 0.45
-		headerAlpha = 0.45
-		composerAlpha = 0.75
-		inputAlpha = 0.72
-		chipAlpha = 0.68
-		hoverGlass = "rgba(0,0,0,0.04)"
-		scrollHandle = "rgba(0, 0, 0, 0.16)"
+		sideAlpha = 0.94
+		headerAlpha = 0.94
+		composerAlpha = 0.98
+		inputAlpha = 0.98
+		chipAlpha = 0.92
+		bubbleInGlass = t.BubbleIn
+		hoverGlass = "rgba(15, 23, 42, 0.05)"
+		scrollHandle = "rgba(15, 23, 42, 0.16)"
+		surfaceBorder = "1px solid rgba(15, 23, 42, 0.08)"
+		cardBorder = "1px solid rgba(15, 23, 42, 0.07)"
+		inputIdleBorder = "1px solid rgba(15, 23, 42, 0.10)"
+		popupBorder = "rgba(15, 23, 42, 0.12)"
+		controlBorder = "rgba(15, 23, 42, 0.12)"
+		divider = "rgba(15, 23, 42, 0.08)"
+		selectionGlass = rgba(t.Accent, 0.12)
 	}
 
 	replacer := strings.NewReplacer(
@@ -1450,10 +1497,13 @@ func (t Theme) QSS(checkIcon, chevronDown, chevronRight string) string {
 		"$faint$", t.Faint,
 		"$accent$", t.Accent,
 		"$accent2$", t.Accent2,
+		"$accentText$", t.AccentText(),
 		"$bubbleIn$", t.BubbleIn,
 		"$bubbleInText$", t.BubbleInText,
-		"$gradFrom$", t.BubbleOutFrom,
-		"$gradTo$", t.BubbleOutTo,
+		"$bubbleInGlass$", bubbleInGlass,
+		"$bubbleOutFrom$", rgba(t.BubbleOutFrom, 0.98),
+		"$bubbleOutTo$", rgba(t.BubbleOutTo, 0.98),
+		"$quoteGlass$", quoteGlass(t),
 		"$bubbleOutText$", t.BubbleOutText,
 		"$metaIn$", t.MetaIn,
 		"$metaOut$", t.MetaOut,
@@ -1461,28 +1511,31 @@ func (t Theme) QSS(checkIcon, chevronDown, chevronRight string) string {
 		"$online$", t.Online,
 		"$unreadBG$", t.UnreadBG,
 		"$unreadText$", t.UnreadText,
-		"$chipBG$", t.ChipBG,
 		"$chipActive$", t.ChipActive,
 		"$chipActiveText$", t.ChipActiveText,
 		"$inputBG$", t.InputBG,
 		"$inputBorder$", t.InputBorder,
+		"$controlBorder$", controlBorder,
+		"$surfaceBorder$", surfaceBorder,
+		"$cardBorder$", cardBorder,
+		"$inputIdleBorder$", inputIdleBorder,
 		"$sendBG$", t.SendBG,
 		"$danger$", t.Danger,
-		"$dateChipBG$", rgba(t.DateChipBG, 0.78),
+		"$dateChipBG$", rgba(t.DateChipBG, 0.88),
 		"$dateChipText$", t.DateChipText,
-		"$selFrom$", t.SelectionFrom,
-		"$selTo$", t.SelectionTo,
 		"$sideGlass$", rgba(t.Panel, sideAlpha),
-		"$panelGlass$", rgba(t.Panel, 0.88),
 		"$headerGlass$", rgba(t.Panel, headerAlpha),
 		"$composerGlass$", rgba(t.Panel, composerAlpha),
 		"$inputGlass$", rgba(t.InputBG, inputAlpha),
 		"$chipGlass$", rgba(t.ChipBG, chipAlpha),
+		"$divider$", divider,
+		"$popupBorder$", popupBorder,
 		"$borderSoft$", rgba(t.Border, 0.55),
-		"$accentSoft$", rgba(t.Accent, 0.45),
+		"$accentSoft$", rgba(t.Accent, 0.48),
+		"$accentMid$", rgba(t.Accent, 0.64),
 		"$accentFaint$", rgba(t.Accent, 0.18),
+		"$selectionGlass$", selectionGlass,
 		"$dangerFaint$", rgba(t.Danger, 0.16),
-		"$onlineFaint$", rgba(t.Online, 0.16),
 		"$hoverGlass$", hoverGlass,
 		"$scrollHandle$", scrollHandle,
 		"$checkIcon$", checkIcon,
@@ -1497,7 +1550,7 @@ func (t Theme) QSS(checkIcon, chevronDown, chevronRight string) string {
 }
 
 const qssTemplate = `
-QMainWindow, QDialog, QMessageBox {
+QMainWindow {
     background-color: $window$;
 }
 QStackedWidget {
@@ -1512,9 +1565,9 @@ QWidget {
 QToolTip {
     background-color: $panelAlt$;
     color: $text$;
-    border: 1px solid $accentSoft$;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border: 1px solid $popupBorder$;
+    border-radius: 10px;
+    padding: 6px 11px;
     font-size: 12px;
     font-weight: 500;
 }
@@ -1527,33 +1580,41 @@ QLabel {
 QToolButton {
     background: transparent;
     border: none;
+    outline: none;
+}
+QAbstractButton, QPushButton, QCheckBox, QRadioButton, QComboBox, QSlider, QTabBar::tab {
+    outline: none;
 }
 QToolButton::menu-indicator {
     image: none;
     width: 0px;
 }
-QDialog, QMessageBox, QInputDialog {
+QDialog, QMessageBox {
     background-color: $panel$;
     color: $text$;
 }
 #title {
-    font-size: 30px;
+    font-size: 26px;
     font-weight: 700;
     color: $text$;
 }
-#subtitle, #chatTitle, #sideTitle {
+#chatTitle {
     color: $text$;
+    font-size: 15px;
+    font-weight: 700;
 }
 #sideTitle {
-    font-size: 20px;
+    color: $text$;
+    font-size: 19px;
     font-weight: 700;
 }
 #subtitle {
-    font-size: 15px;
+    font-size: 14px;
     color: $muted$;
 }
 #hint {
     color: $muted$;
+    font-size: 12px;
 }
 #error {
     color: $danger$;
@@ -1570,24 +1631,24 @@ QDialog, QMessageBox, QInputDialog {
 }
 #qr {
     background-color: #ffffff;
-    border-radius: $radius$px;
+    border-radius: 16px;
     padding: 14px;
-    color: #38443f;
+    color: #334155;
 }
 #loadingCard {
     background-color: $panel$;
-    border: 1px solid $border$;
+    border: 1px solid $controlBorder$;
     border-radius: $panelRadius$px;
 }
 #loadingTitle {
-    font-size: 28px;
+    font-size: 26px;
     font-weight: 700;
     color: $text$;
 }
 #sidePanel {
     background-color: $sideGlass$;
     border: none;
-    border-right: 1px solid $borderSoft$;
+    border-right: 1px solid $divider$;
     border-radius: 0px;
 }
 #conversation {
@@ -1598,19 +1659,38 @@ QDialog, QMessageBox, QInputDialog {
 #chatHeader {
     background-color: $headerGlass$;
     border: none;
-    border-bottom: 1px solid $borderSoft$;
+    border-bottom: 1px solid $divider$;
     border-radius: 0px;
 }
 #composer {
     background-color: $composerGlass$;
-    border: 1px solid $borderSoft$;
-    border-radius: 22px;
+    border: $surfaceBorder$;
+    border-radius: 24px;
+}
+#selectionBar {
+    background-color: $composerGlass$;
+    border: $surfaceBorder$;
+    border-radius: 20px;
+}
+#selectCount {
+    color: $text$;
+    font-size: 13px;
+    font-weight: 700;
+    padding-left: 4px;
+}
+QWidget#bubbleRow {
+    background: transparent;
+    border-radius: 10px;
+}
+QWidget#bubbleRowSelected {
+    background-color: $selectionGlass$;
+    border-radius: 10px;
 }
 #replyBanner {
     background-color: $composerGlass$;
-    border: 1px solid $borderSoft$;
-    border-radius: 14px;
-    margin: 0px 12px;
+    border: $surfaceBorder$;
+    border-radius: 16px;
+    margin: 0px 14px;
 }
 #replyAccent {
     background-color: $accent$;
@@ -1619,47 +1699,67 @@ QDialog, QMessageBox, QInputDialog {
 #replyTitle {
     color: $accent$;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
 }
 #replyText {
     color: $muted$;
     font-size: 12px;
 }
-#composerBanner {
-    background-color: $panelAlt$;
-    border-top: 1px solid $border$;
-}
 QLineEdit {
     background-color: $inputGlass$;
-    border: 1px solid $borderSoft$;
-    border-radius: $radius$px;
-    padding: 9px 12px;
+    border: $inputIdleBorder$;
+    border-radius: 12px;
+    padding: 8px 13px;
     color: $text$;
     selection-background-color: $accent$;
+    selection-color: $accentText$;
 }
 QLineEdit:hover {
-    border-color: $inputBorder$;
+    border-color: $controlBorder$;
 }
 QLineEdit:focus {
-    border-color: $accent$;
+    border-color: $accentSoft$;
     background-color: $inputBG$;
 }
 QLineEdit:disabled {
     color: $faint$;
     background-color: $panelAlt$;
 }
-QLineEdit#composerInput, QLineEdit#composerInput:hover, QLineEdit#composerInput:focus {
+QPlainTextEdit {
+    background-color: $inputGlass$;
+    border: $inputIdleBorder$;
+    border-radius: 12px;
+    padding: 8px 11px;
+    color: $text$;
+    selection-background-color: $accent$;
+    selection-color: $accentText$;
+}
+QPlainTextEdit:hover {
+    border-color: $controlBorder$;
+}
+QPlainTextEdit:focus {
+    border-color: $accentSoft$;
+    background-color: $inputBG$;
+}
+QPlainTextEdit#composerInput {
     background: transparent;
     border: none;
-    padding: 8px 6px;
+    padding: 9px 6px;
+    color: $text$;
+    selection-background-color: $accent$;
+    selection-color: $accentText$;
+}
+QPlainTextEdit#composerInput:focus {
+    border: none;
 }
 QPushButton {
     background-color: $accent$;
-    color: #ffffff;
+    color: $accentText$;
     border: none;
-    border-radius: $radius$px;
+    border-radius: 12px;
     padding: 9px 18px;
     font-weight: 600;
+    outline: none;
 }
 QPushButton:hover {
     background-color: $accent2$;
@@ -1670,19 +1770,33 @@ QPushButton:disabled {
 }
 QPushButton#secondary {
     background-color: $inputGlass$;
-    border: 1px solid $borderSoft$;
+    border: 1px solid $controlBorder$;
     color: $text$;
+    outline: none;
 }
-QPushButton#secondary:hover {
+QPushButton#secondary:hover, QPushButton#secondary:focus {
     background-color: $panelAlt$;
     border-color: $accentSoft$;
+}
+QPushButton#shareAction {
+    background-color: $inputGlass$;
+    border: none;
+    border-radius: 12px;
+    text-align: left;
+    padding: 8px 14px;
+    color: $text$;
+    font-weight: 600;
+}
+QPushButton#shareAction:hover {
+    background-color: $hoverGlass$;
 }
 QPushButton#chip {
     background-color: $chipGlass$;
     color: $muted$;
-    border: 1px solid $borderSoft$;
+    border: none;
     border-radius: 14px;
-    padding: 6px 14px;
+    padding: 4px 11px;
+    font-size: 12px;
     font-weight: 500;
 }
 QPushButton#chip:hover {
@@ -1694,11 +1808,13 @@ QPushButton#chipActive {
     color: $chipActiveText$;
     border: none;
     border-radius: 14px;
-    padding: 6px 14px;
+    padding: 4px 11px;
+    font-size: 12px;
     font-weight: 600;
 }
 QToolButton#iconBtn {
     background-color: transparent;
+    border: none;
     border-radius: 10px;
     padding: 5px;
 }
@@ -1716,9 +1832,27 @@ QToolButton#composerBtn:hover {
 QToolButton#composerBtn:disabled {
     background-color: transparent;
 }
+QToolButton#composerBtnRecording {
+    background-color: $danger$;
+    border: none;
+    border-radius: 18px;
+}
+QToolButton#composerBtnRecording:hover {
+    background-color: $danger$;
+}
+#toast {
+    background-color: $panelAlt$;
+    color: $text$;
+    border: 1px solid $popupBorder$;
+    border-radius: 14px;
+    min-height: 28px;
+    padding: 5px 16px;
+    font-size: 12px;
+    font-weight: 600;
+}
 QToolButton#scrollDownBtn {
     background-color: $panelAlt$;
-    border: 1px solid $borderSoft$;
+    border: 1px solid $popupBorder$;
     border-radius: 19px;
 }
 QToolButton#scrollDownBtn:hover {
@@ -1728,7 +1862,7 @@ QToolButton#scrollDownBtn:hover {
 QToolButton#sendBtn {
     background-color: $sendBG$;
     border: none;
-    border-radius: 19px;
+    border-radius: 20px;
 }
 QToolButton#sendBtn:hover {
     background-color: $accent2$;
@@ -1736,47 +1870,61 @@ QToolButton#sendBtn:hover {
 QToolButton#sendBtn:disabled {
     background-color: $panelAlt$;
 }
+#audioTime {
+    color: $muted$;
+    font-size: 11px;
+}
+QToolButton#audioSpeed {
+    background-color: $hoverGlass$;
+    border: none;
+    border-radius: 11px;
+    color: $text$;
+    font-size: 10px;
+    font-weight: 700;
+}
+QToolButton#audioSpeed:hover {
+    background-color: $accentFaint$;
+}
+#bubbleOut QToolButton#audioSpeed {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: $bubbleOutText$;
+    border: none;
+}
+#bubbleOut QLabel#audioTime {
+    color: $metaOut$;
+}
 QToolButton#audioBtn {
     background-color: $panelAlt$;
-    border-radius: 16px;
+    border: none;
+    border-radius: 18px;
 }
 QToolButton#audioBtn:hover {
     background-color: $border$;
 }
-QToolButton#footerBtn {
-    background-color: $inputGlass$;
-    border: 1px solid $borderSoft$;
-    border-radius: 10px;
+#bubbleOut QToolButton#audioBtn {
+    background-color: rgba(255, 255, 255, 0.22);
+    border: none;
+    border-radius: 18px;
 }
-QToolButton#footerBtn:hover {
-    background-color: $hoverGlass$;
-    border-color: $accentSoft$;
-}
-QToolButton#dangerBtn {
-    background-color: $inputGlass$;
-    border: 1px solid $borderSoft$;
-    border-radius: 10px;
-}
-QToolButton#dangerBtn:hover {
-    background-color: $danger$;
-    border-color: $danger$;
+#bubbleOut QToolButton#audioBtn:hover {
+    background-color: rgba(255, 255, 255, 0.32);
 }
 QMenu {
     background-color: $panelAlt$;
-    border: 1px solid $borderSoft$;
-    border-radius: 12px;
+    border: 1px solid $popupBorder$;
+    border-radius: 14px;
     color: $text$;
     padding: 6px;
 }
 QMenu::item {
     padding: 8px 18px;
-    border-radius: 8px;
+    border-radius: 9px;
     margin: 1px 2px;
     font-weight: 500;
 }
 QMenu::item:selected {
     background-color: $accent$;
-    color: #ffffff;
+    color: $accentText$;
 }
 QMenu::item:disabled {
     color: $faint$;
@@ -1792,7 +1940,7 @@ QMenu::right-arrow {
 }
 QMenu::separator {
     height: 1px;
-    background-color: $borderSoft$;
+    background-color: $divider$;
     margin: 5px 8px;
 }
 QListWidget {
@@ -1805,9 +1953,6 @@ QListWidget::item {
 }
 QListWidget::item:selected {
     background: transparent;
-}
-QListWidget#searchResults {
-    background-color: $panel$;
 }
 QScrollArea {
     background: transparent;
@@ -1826,7 +1971,7 @@ QScrollBar::handle:vertical {
     background: $scrollHandle$;
     border: none;
     border-radius: 3px;
-    min-height: 28px;
+    min-height: 32px;
 }
 QScrollBar::handle:vertical:hover {
     background: $accentSoft$;
@@ -1851,7 +1996,7 @@ QScrollBar::handle:horizontal {
     background: $scrollHandle$;
     border: none;
     border-radius: 3px;
-    min-width: 28px;
+    min-width: 32px;
 }
 QScrollBar::handle:horizontal:hover {
     background: $accentSoft$;
@@ -1866,14 +2011,11 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background: transparent;
     border: none;
 }
-QSplitter::handle {
-    background-color: $border$;
-}
 QComboBox {
     background-color: $inputBG$;
-    border: 1px solid $inputBorder$;
-    border-radius: 10px;
-    padding: 7px 12px;
+    border: 1px solid $controlBorder$;
+    border-radius: 12px;
+    padding: 7px 13px;
     color: $text$;
     min-height: 22px;
     font-weight: 500;
@@ -1900,18 +2042,18 @@ QComboBox QAbstractItemView {
     background-color: $panelAlt$;
     color: $text$;
     selection-background-color: $accent$;
-    selection-color: #ffffff;
-    border: 1px solid $borderSoft$;
-    border-radius: 10px;
+    selection-color: $accentText$;
+    border: 1px solid $popupBorder$;
+    border-radius: 12px;
     padding: 4px;
     outline: none;
 }
 QComboBox QAbstractItemView::item {
     min-height: 28px;
     padding: 6px 10px;
-    border-radius: 6px;
+    border-radius: 8px;
 }
-QCheckBox, QRadioButton {
+QCheckBox {
     color: $text$;
     spacing: 10px;
     font-weight: 500;
@@ -1919,8 +2061,8 @@ QCheckBox, QRadioButton {
 QCheckBox::indicator {
     width: 18px;
     height: 18px;
-    border-radius: 5px;
-    border: 1.5px solid $inputBorder$;
+    border-radius: 6px;
+    border: 1.5px solid $controlBorder$;
     background-color: $inputBG$;
 }
 QCheckBox::indicator:hover {
@@ -1931,29 +2073,20 @@ QCheckBox::indicator:checked {
     border-color: $accent$;
     image: url($checkIcon$);
 }
-QRadioButton::indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 9px;
-    border: 1.5px solid $inputBorder$;
-    background-color: $inputBG$;
+QWidget#chatRow {
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+    margin: 2px 2px;
 }
-QRadioButton::indicator:hover {
-    border-color: $accent$;
+QWidget#chatRow:hover {
+    background-color: $hoverGlass$;
 }
-QRadioButton::indicator:checked {
-    background-color: $accent$;
-    border: 4px solid $inputBG$;
-}
-QSpinBox {
-    background-color: $inputBG$;
-    border: 1px solid $inputBorder$;
-    border-radius: 10px;
-    padding: 6px 10px;
-    color: $text$;
-}
-QSpinBox:focus {
-    border-color: $accent$;
+QWidget#chatRowSelected {
+    background-color: $selectionGlass$;
+    border: none;
+    border-radius: 12px;
+    margin: 2px 2px;
 }
 #chatName {
     font-weight: 600;
@@ -1964,6 +2097,16 @@ QSpinBox:focus {
     color: $muted$;
     font-size: 12px;
 }
+#chatPreviewActive {
+    color: $accent$;
+    font-size: 12px;
+    font-weight: 600;
+}
+#chatSender {
+    color: $muted$;
+    font-size: 12px;
+    font-weight: 600;
+}
 #chatTime {
     color: $faint$;
     font-size: 11px;
@@ -1971,21 +2114,53 @@ QSpinBox:focus {
 #unreadBadge {
     background-color: $unreadBG$;
     color: $unreadText$;
-    border-radius: 9px;
+    border-radius: 10px;
     font-size: 11px;
     font-weight: 700;
-    padding: 1px 6px;
+    padding: 0px 6px;
 }
 #mediaImage {
     background: transparent;
-    border: 1px solid $accentSoft$;
-    border-radius: 10px;
+    border: none;
+    border-radius: 12px;
+}
+#bubbleIn {
+    background-color: $bubbleInGlass$;
+    border: $surfaceBorder$;
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
+    border-bottom-right-radius: 16px;
+    border-bottom-left-radius: 5px;
+}
+#bubbleOut {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 $bubbleOutFrom$,stop:1 $bubbleOutTo$);
+    border: none;
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
+    border-bottom-left-radius: 16px;
+    border-bottom-right-radius: 5px;
+}
+#bubbleSticker {
+    background: transparent;
+    border: none;
+}
+#bubbleSticker QLabel {
+    background: transparent;
+    border: none;
 }
 #bubbleIn QLabel {
     color: $bubbleInText$;
 }
 #bubbleOut QLabel {
     color: $bubbleOutText$;
+}
+#bubbleIn QLabel#revokedText {
+    color: $muted$;
+    font-style: italic;
+}
+#bubbleOut QLabel#revokedText {
+    color: $metaOut$;
+    font-style: italic;
 }
 #bubbleMeta, #bubbleIn QLabel#bubbleMeta {
     color: $metaIn$;
@@ -2010,57 +2185,285 @@ QSpinBox:focus {
     font-size: 12px;
     font-weight: 700;
 }
-#bubbleIn QLabel#quoteSender {
+#quoteSender, #bubbleIn QLabel#quoteSender {
     color: $link$;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
 }
 #bubbleOut QLabel#quoteSender {
-    color: #ffffff;
+    color: $bubbleOutText$;
     font-size: 11px;
+    font-weight: 700;
+}
+#pollCard, #linkCard, #docCard, #contactCard {
+    background-color: $quoteGlass$;
+    border: $cardBorder$;
+    border-radius: 12px;
+}
+#docCard:hover {
+    background-color: $hoverGlass$;
+}
+#bubbleOut QFrame#pollCard, #bubbleOut QFrame#linkCard, #bubbleOut QFrame#docCard, #bubbleOut QFrame#contactCard {
+    background-color: rgba(0, 0, 0, 0.16);
+    border: none;
+    border-radius: 12px;
+}
+#bubbleOut QFrame#docCard:hover {
+    background-color: rgba(0, 0, 0, 0.24);
+}
+#contactName {
+    color: $bubbleInText$;
+    font-size: 14px;
     font-weight: 600;
 }
-#quoteBlock, #bubbleIn QFrame#quoteBlock {
-    background-color: rgba(255, 255, 255, 0.06);
-    border: none;
-    border-left: 3px solid $accent$;
-    border-radius: 8px;
+#bubbleOut QLabel#contactName {
+    color: $bubbleOutText$;
 }
-#bubbleOut QFrame#quoteBlock {
-    background-color: rgba(0, 0, 0, 0.22);
-    border: none;
-    border-left: 3px solid rgba(255, 255, 255, 0.80);
-    border-radius: 8px;
+#contactPhone {
+    color: $metaIn$;
+    font-size: 12px;
 }
-#quoteSender {
+#bubbleOut QLabel#contactPhone {
+    color: $metaOut$;
+}
+#contactSection {
+    color: $metaIn$;
+    font-size: 11px;
+    font-weight: 700;
+}
+#bubbleOut QLabel#contactSection {
+    color: $metaOut$;
+}
+#contactDivider {
+    background-color: $divider$;
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}
+#bubbleOut QFrame#contactDivider {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+#contactVDivider {
+    background-color: $divider$;
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+}
+#bubbleOut QFrame#contactVDivider {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+QPushButton#contactActionPrimary {
+    background: transparent;
+    color: $link$;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#contactActionPrimary:hover {
+    background-color: $hoverGlass$;
+}
+#bubbleOut QPushButton#contactActionPrimary {
+    background: transparent;
+    color: $bubbleOutText$;
+}
+#bubbleOut QPushButton#contactActionPrimary:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+QPushButton#contactActionBtn {
+    background: transparent;
+    color: $muted$;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#contactActionBtn:hover {
+    background-color: $hoverGlass$;
+    color: $text$;
+}
+#bubbleOut QPushButton#contactActionBtn {
+    background: transparent;
+    color: $metaOut$;
+}
+#bubbleOut QPushButton#contactActionBtn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: $bubbleOutText$;
+}
+#docTitle {
+    color: $bubbleInText$;
+    font-size: 13px;
+    font-weight: 600;
+}
+#bubbleOut QLabel#docTitle {
+    color: $bubbleOutText$;
+}
+#docMeta {
+    color: $metaIn$;
+    font-size: 11px;
+}
+#bubbleOut QLabel#docMeta {
+    color: $metaOut$;
+}
+QToolButton#docActionBtn {
+    background-color: $hoverGlass$;
+    border: none;
+    border-radius: 17px;
+}
+QToolButton#docActionBtn:hover {
+    background-color: $accentFaint$;
+}
+#bubbleOut QToolButton#docActionBtn {
+    background-color: rgba(255, 255, 255, 0.18);
+    border: none;
+    border-radius: 17px;
+}
+#bubbleOut QToolButton#docActionBtn:hover {
+    background-color: rgba(255, 255, 255, 0.30);
+}
+#pdfToolbar {
+    background-color: $panelAlt$;
+    border: none;
+    border-radius: 12px;
+}
+#pollTitle {
+    color: $bubbleInText$;
+    font-size: 13px;
+    font-weight: 700;
+}
+#bubbleOut QLabel#pollTitle {
+    color: $bubbleOutText$;
+}
+#pollMeta {
+    color: $metaIn$;
+    font-size: 11px;
+}
+#bubbleOut QLabel#pollMeta {
+    color: $metaOut$;
+}
+QPushButton#pollOption {
+    background-color: $inputGlass$;
+    color: $text$;
+    border: none;
+    border-radius: 9px;
+    padding: 7px 12px;
+    text-align: left;
+    font-weight: 500;
+    font-size: 12px;
+}
+QPushButton#pollOption:hover {
+    background-color: $hoverGlass$;
+}
+#bubbleOut QPushButton#pollOption {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: $bubbleOutText$;
+    border: none;
+}
+#bubbleOut QPushButton#pollOption:hover {
+    background-color: rgba(255, 255, 255, 0.26);
+}
+#linkTitle {
+    color: $bubbleInText$;
+    font-size: 13px;
+    font-weight: 600;
+}
+#bubbleOut QLabel#linkTitle {
+    color: $bubbleOutText$;
+}
+#linkDesc {
+    color: $muted$;
+    font-size: 12px;
+}
+#bubbleOut QLabel#linkDesc {
+    color: $metaOut$;
+}
+#linkHost {
     color: $link$;
     font-size: 11px;
     font-weight: 600;
 }
-#reactionPill {
-    background-color: $composerGlass$;
-    border: 1px solid $borderSoft$;
+#bubbleOut QLabel#linkHost {
+    color: $bubbleOutText$;
+}
+#quoteBlock, #bubbleIn QFrame#quoteBlock {
+    background-color: $quoteGlass$;
+    border: none;
+    border-left: 3px solid $accent$;
     border-radius: 10px;
-    padding: 2px 8px;
-    font-size: 12px;
+}
+#bubbleOut QFrame#quoteBlock {
+    background-color: rgba(0, 0, 0, 0.18);
+    border: none;
+    border-left: 3px solid rgba(255, 255, 255, 0.80);
+    border-radius: 10px;
+}
+#reactionPill, #bubbleIn QLabel#reactionPill, #bubbleOut QLabel#reactionPill, #bubbleSticker QLabel#reactionPill {
+    background-color: $panelAlt$;
+    border: $cardBorder$;
+    border-radius: 14px;
+    min-height: 28px;
+    padding: 2px 11px;
+    font-size: 18px;
     color: $text$;
+}
+#typingBubble {
+    background-color: $bubbleInGlass$;
+    border: $surfaceBorder$;
+    border-top-left-radius: 15px;
+    border-top-right-radius: 15px;
+    border-bottom-right-radius: 15px;
+    border-bottom-left-radius: 5px;
+}
+#unreadDivider {
+    background-color: $accentFaint$;
+    color: $accent$;
+    border: none;
+    border-radius: 11px;
+    min-height: 22px;
+    padding: 3px 14px;
+    font-size: 11px;
+    font-weight: 700;
 }
 #dateChip {
     background-color: $dateChipBG$;
     color: $dateChipText$;
-    border-radius: 10px;
-    padding: 3px 12px;
+    border: none;
+    border-radius: 11px;
+    min-height: 22px;
+    padding: 3px 14px;
     font-size: 11px;
     font-weight: 600;
 }
+#systemChip {
+    background-color: $dateChipBG$;
+    color: $dateChipText$;
+    border: none;
+    border-radius: 10px;
+    min-height: 22px;
+    padding: 4px 14px;
+    font-size: 12px;
+    font-weight: 500;
+}
+#sideEmpty {
+    color: $faint$;
+    font-size: 12px;
+    padding: 24px 10px;
+}
 #emptyState {
     color: $faint$;
-    font-size: 15px;
+    font-size: 13px;
+}
+#emptyTitle {
+    color: $text$;
+    font-size: 20px;
+    font-weight: 700;
 }
 QSlider::groove:horizontal {
     height: 6px;
     background: $inputBG$;
-    border: 1px solid $borderSoft$;
+    border: none;
     border-radius: 3px;
 }
 QSlider::handle:horizontal {
@@ -2080,23 +2483,129 @@ QSlider::sub-page:horizontal {
 }
 #themeCard {
     background-color: $panelAlt$;
-    border: 1px solid $border$;
+    border: 1.5px solid transparent;
     border-radius: 12px;
     color: $text$;
-    padding: 10px;
+    padding: 10px 12px;
     text-align: left;
 }
 #themeCard:hover {
-    border-color: $accent$;
+    border-color: $accentSoft$;
 }
 #themeCardActive {
     background-color: $chipActive$;
-    border: 2px solid $accent$;
+    border: 1.5px solid $accent$;
     border-radius: 12px;
     color: $chipActiveText$;
-    padding: 10px;
+    padding: 10px 12px;
     text-align: left;
     font-weight: 600;
+}
+QToolButton#trayCard {
+    background-color: $panelAlt$;
+    border: 1.5px solid transparent;
+    border-radius: 12px;
+    color: $text$;
+    padding: 6px;
+    font-size: 11px;
+    font-weight: 500;
+}
+QToolButton#trayCard:hover {
+    border-color: $accentSoft$;
+}
+QToolButton#trayCardActive {
+    background-color: $accentFaint$;
+    border: 1.5px solid $accent$;
+    border-radius: 12px;
+    color: $text$;
+    padding: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+#wallpaperPreview {
+    background-color: $panelAlt$;
+    border: 1px solid $controlBorder$;
+    border-radius: 14px;
+    color: $muted$;
+    font-size: 12px;
+}
+#settingsNav {
+    background-color: $panelAlt$;
+    border: none;
+    border-right: 1px solid $divider$;
+}
+#settingsPageTitle {
+    color: $text$;
+    font-size: 20px;
+    font-weight: 700;
+}
+QPushButton#settingsNavBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 10px;
+    color: $muted$;
+    text-align: left;
+    padding: 9px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    outline: none;
+}
+QPushButton#settingsNavBtn:hover {
+    background-color: $hoverGlass$;
+    color: $text$;
+}
+QPushButton#settingsNavBtnActive {
+    background-color: $accentFaint$;
+    border: none;
+    border-radius: 10px;
+    color: $accent$;
+    text-align: left;
+    padding: 9px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    outline: none;
+}
+#segTrack {
+    background-color: $inputGlass$;
+    border: 1px solid $controlBorder$;
+    border-radius: 12px;
+}
+QPushButton#segBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 9px;
+    color: $muted$;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    outline: none;
+}
+QPushButton#segBtn:hover {
+    color: $text$;
+    background-color: $hoverGlass$;
+}
+QPushButton#segBtnActive {
+    background-color: $accent$;
+    border: none;
+    border-radius: 9px;
+    color: $accentText$;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    outline: none;
+}
+#overlayBadge {
+    background-color: $accentFaint$;
+    color: $accent$;
+    border-radius: 9px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 700;
+}
+#modalHeading {
+    color: $text$;
+    font-size: 16px;
+    font-weight: 700;
 }
 #modalMessage {
     color: $text$;
@@ -2118,15 +2627,95 @@ QSlider::sub-page:horizontal {
     font-size: 13px;
     padding: 28px 12px;
 }
+#shareOverlay {
+    background-color: rgba(0, 0, 0, 0.18);
+}
+#reactionOverlay {
+    background: transparent;
+}
+#sharePanel {
+    background-color: $panelAlt$;
+    border: 1px solid $popupBorder$;
+    border-radius: 16px;
+}
+QPushButton#panelTab {
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+    padding: 6px 12px;
+    color: $muted$;
+    font-weight: 600;
+    font-size: 12px;
+}
+QPushButton#panelTab:hover {
+    background: $hoverGlass$;
+}
+QPushButton#panelTabActive {
+    background: $accent$;
+    color: $accentText$;
+    border: none;
+    border-radius: 9px;
+    padding: 6px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+#sharePanel QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+}
+#sharePanel QToolButton:hover {
+    background-color: $accentFaint$;
+}
+QToolButton#emojiBtn {
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+    font-size: 20px;
+}
+QToolButton#emojiBtn:hover {
+    background-color: $accentFaint$;
+}
+QListWidget#mentionPopup {
+    background-color: $panelAlt$;
+    border: 1px solid $popupBorder$;
+    border-radius: 14px;
+    outline: none;
+    padding: 5px;
+    color: $text$;
+}
+QListWidget#mentionPopup::item {
+    padding: 7px 10px;
+    border-radius: 9px;
+    color: $text$;
+}
+QListWidget#mentionPopup::item:selected {
+    background-color: $accentFaint$;
+    color: $text$;
+}
+#reactionPanel {
+    background-color: $panelAlt$;
+    border: 1px solid $popupBorder$;
+    border-radius: 24px;
+}
+#reactionPanel QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 20px;
+    font-size: 24px;
+}
+#reactionPanel QToolButton:hover {
+    background-color: $accentFaint$;
+}
 #modalCard {
     background-color: $panelAlt$;
-    border: 1px solid $borderSoft$;
-    border-radius: $panelRadius$px;
+    border: none;
+    border-radius: 14px;
+    padding: 10px 14px;
     color: $text$;
-    padding: 12px 14px;
 }
 #modalDivider {
-    background-color: $borderSoft$;
+    background-color: $divider$;
     border: none;
     min-height: 1px;
     max-height: 1px;
@@ -2167,23 +2756,35 @@ QPushButton#danger {
 QPushButton#danger:hover {
     background-color: $dangerFaint$;
 }
+#callName {
+    color: $text$;
+    font-size: 19px;
+    font-weight: 700;
+}
+#callTimer {
+    color: $text$;
+    font-size: 26px;
+    font-weight: 700;
+}
 QPushButton#callAccept {
-    background-color: #16a34a;
+    background-color: $online$;
+    border: none;
     color: #ffffff;
 }
 QPushButton#callAccept:hover {
-    background-color: #15803d;
+    background-color: $online$;
 }
 QPushButton#callDanger {
-    background-color: #dc2626;
+    background-color: $danger$;
+    border: none;
     color: #ffffff;
 }
 QPushButton#callDanger:hover {
-    background-color: #b91c1c;
+    background-color: $danger$;
 }
 #mediaStage {
     background-color: #000000;
-    border: 1px solid $borderSoft$;
-    border-radius: $panelRadius$px;
+    border: none;
+    border-radius: 16px;
 }
 `

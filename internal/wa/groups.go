@@ -39,8 +39,8 @@ func (m *Manager) CreateGroup(ctx context.Context, name string, phones []string)
 	if name == "" {
 		return store.Chat{}, errors.New("informe o nome do grupo")
 	}
-	if len([]rune(name)) > 25 {
-		name = string([]rune(name)[:25])
+	if len([]rune(name)) > 100 {
+		name = string([]rune(name)[:100])
 	}
 
 	var participants []types.JID
@@ -105,6 +105,9 @@ func (m *Manager) GroupDetails(ctx context.Context, chatJID string) (GroupDetail
 		return GroupDetails{}, fmt.Errorf("carregar grupo: %w", err)
 	}
 
+	// Pré-carrega contatos em memória para evitar centenas de consultas N+1.
+	contacts, _ := cs.client.Store.Contacts.GetAllContacts(ctx)
+
 	details := GroupDetails{
 		JID:   chatJID,
 		Name:  info.Name,
@@ -120,7 +123,7 @@ func (m *Manager) GroupDetails(ctx context.Context, chatJID string) (GroupDetail
 		details.Participants = append(details.Participants, GroupParticipantInfo{
 			JID:          normalizeJID(participant.JID),
 			Phone:        participant.PhoneNumber.User,
-			Name:         m.participantName(ctx, cs, participant),
+			Name:         m.participantName(contacts, participant),
 			AvatarJID:    avatarJID,
 			IsAdmin:      participant.IsAdmin,
 			IsSuperAdmin: participant.IsSuperAdmin,
@@ -133,48 +136,65 @@ func (m *Manager) GroupDetails(ctx context.Context, chatJID string) (GroupDetail
 	return details, nil
 }
 
-// participantName resolve o melhor nome para um participante: contato salvo,
-// nome exibido pelo grupo e, por fim, o telefone.
-func (m *Manager) participantName(ctx context.Context, cs *clientSet, participant types.GroupParticipant) string {
+// participantName resolve o melhor nome para um participante: contato salvo (sem "~"),
+// nome no WhatsApp ("~Nome") e, por fim, "~número".
+func (m *Manager) participantName(contacts map[types.JID]types.ContactInfo, participant types.GroupParticipant) string {
 	candidates := []types.JID{participant.PhoneNumber, participant.JID, participant.LID}
 
+	// 1. Prioriza sempre o nome salvo na agenda (FullName) em qualquer alias.
 	for _, candidate := range candidates {
 		if candidate.IsEmpty() {
 			continue
 		}
-		contact, err := cs.client.Store.Contacts.GetContact(ctx, candidate)
-		if err != nil || !contact.Found {
-			continue
-		}
-		if full := sanitizeName(contact.FullName); full != "" {
-			return full
-		}
-		if push := sanitizeName(contact.PushName); push != "" {
-			return push
-		}
-		if business := sanitizeName(contact.BusinessName); business != "" {
-			return business
+		contact, ok := contacts[candidate.ToNonAD()]
+		if ok && contact.Found {
+			if full := sanitizeName(contact.FullName); full != "" {
+				return full
+			}
 		}
 	}
 
-	if name := sanitizeName(participant.DisplayName); name != "" {
-		return name
-	}
-
+	// 2. Verifica se o banco local já tem nome salvo (sem "~").
+	localFallback := ""
 	for _, candidate := range candidates {
 		if candidate.IsEmpty() {
 			continue
 		}
 		if name := m.SenderDisplayName(normalizeJID(candidate)); name != "" {
-			return name
+			if !strings.HasPrefix(name, "~") {
+				return name
+			}
+			if localFallback == "" {
+				localFallback = name
+			}
 		}
 	}
 
+	// 3. Contato não salvo: usa "~Nome" a partir do push/business/displayName.
+	for _, candidate := range candidates {
+		if candidate.IsEmpty() {
+			continue
+		}
+		contact, ok := contacts[candidate.ToNonAD()]
+		if !ok || !contact.Found {
+			continue
+		}
+		if name := store.FormatContactDisplayName("", contact.PushName, contact.BusinessName); name != "" {
+			return name
+		}
+	}
+	if name := store.FormatUnsavedName(participant.DisplayName); name != "" {
+		return name
+	}
+	if localFallback != "" {
+		return localFallback
+	}
+
 	if phone := participant.PhoneNumber.User; phone != "" {
-		return phone
+		return "~" + phone
 	}
 	if user := participant.JID.User; user != "" {
-		return user
+		return "~" + user
 	}
 	return "Participante"
 }
@@ -206,6 +226,61 @@ func (m *Manager) GroupAdd(ctx context.Context, chatJID, phone string) error {
 // GroupRemove remove um participante.
 func (m *Manager) GroupRemove(ctx context.Context, chatJID, participantJID string) error {
 	return m.updateParticipants(ctx, chatJID, participantJID, whatsmeow.ParticipantChangeRemove)
+}
+
+// GroupPromote promove um participante a administrador do grupo.
+func (m *Manager) GroupPromote(ctx context.Context, chatJID, participantJID string) error {
+	return m.updateParticipants(ctx, chatJID, participantJID, whatsmeow.ParticipantChangePromote)
+}
+
+// GroupDemote remove o cargo de administrador de um participante.
+func (m *Manager) GroupDemote(ctx context.Context, chatJID, participantJID string) error {
+	return m.updateParticipants(ctx, chatJID, participantJID, whatsmeow.ParticipantChangeDemote)
+}
+
+// SetGroupName altera o nome (assunto) do grupo.
+func (m *Manager) SetGroupName(ctx context.Context, chatJID, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("informe o nome do grupo")
+	}
+	if len([]rune(name)) > 100 {
+		name = string([]rune(name)[:100])
+	}
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	if cs == nil || !cs.client.IsConnected() {
+		return errors.New("WhatsApp desconectado")
+	}
+	jid, err := types.ParseJID(chatJID)
+	if err != nil {
+		return err
+	}
+	if err := cs.client.SetGroupName(ctx, jid, name); err != nil {
+		return fmt.Errorf("alterar nome do grupo: %w", err)
+	}
+	_ = m.db.SetChatName(chatJID, name)
+	m.emitChat(chatJID)
+	return nil
+}
+
+// SetGroupTopic altera a descrição do grupo.
+func (m *Manager) SetGroupTopic(ctx context.Context, chatJID, topic string) error {
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	if cs == nil || !cs.client.IsConnected() {
+		return errors.New("WhatsApp desconectado")
+	}
+	jid, err := types.ParseJID(chatJID)
+	if err != nil {
+		return err
+	}
+	if err := cs.client.SetGroupTopic(ctx, jid, "", "", strings.TrimSpace(topic)); err != nil {
+		return fmt.Errorf("alterar descrição do grupo: %w", err)
+	}
+	return nil
 }
 
 // GroupLeave sai do grupo.

@@ -37,7 +37,9 @@ func (s *micSource) push(frame []float32) {
 	}
 	s.buffer = append(s.buffer, frame...)
 	if len(s.buffer) > audioFrame*8 {
-		s.buffer = s.buffer[len(s.buffer)-audioFrame*8:]
+		keep := audioFrame * 8
+		copy(s.buffer[:keep], s.buffer[len(s.buffer)-keep:])
+		s.buffer = s.buffer[:keep]
 	}
 	s.cond.Broadcast()
 }
@@ -55,7 +57,9 @@ func (s *micSource) ReadFrame() ([]float32, error) {
 
 	frame := make([]float32, audioFrame)
 	copy(frame, s.buffer[:audioFrame])
-	s.buffer = s.buffer[audioFrame:]
+	rem := len(s.buffer) - audioFrame
+	copy(s.buffer[:rem], s.buffer[audioFrame:])
+	s.buffer = s.buffer[:rem]
 	return frame, nil
 }
 
@@ -71,7 +75,7 @@ func (s *micSource) setDropped(dropped bool) {
 	s.mu.Lock()
 	s.dropped = dropped
 	if dropped {
-		s.buffer = nil
+		s.buffer = s.buffer[:0]
 	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
@@ -91,24 +95,47 @@ func (s *speakerBuffer) push(frame []float32) {
 	}
 	s.buffer = append(s.buffer, frame...)
 	if len(s.buffer) > audioFrame*16 {
-		s.buffer = s.buffer[len(s.buffer)-audioFrame*16:]
+		keep := audioFrame * 16
+		copy(s.buffer[:keep], s.buffer[len(s.buffer)-keep:])
+		s.buffer = s.buffer[:keep]
 	}
 }
 
-func (s *speakerBuffer) pop(max int) []float32 {
+func (s *speakerBuffer) popInto(dst []float32, maxSamples int) []float32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.buffer) == 0 {
-		return nil
+	if len(s.buffer) == 0 || maxSamples <= 0 {
+		return dst[:0]
 	}
-	n := max
-	if n > len(s.buffer) {
-		n = len(s.buffer)
+	n := min(maxSamples, len(s.buffer))
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
 	}
-	out := make([]float32, n)
-	copy(out, s.buffer[:n])
-	s.buffer = s.buffer[n:]
-	return out
+	copy(dst, s.buffer[:n])
+	rem := len(s.buffer) - n
+	copy(s.buffer[:rem], s.buffer[n:])
+	s.buffer = s.buffer[:rem]
+	return dst
+}
+
+func (s *speakerBuffer) pushFront(samples []float32) {
+	if len(samples) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	combined := make([]float32, len(samples)+len(s.buffer))
+	copy(combined, samples)
+	copy(combined[len(samples):], s.buffer)
+	if len(combined) > audioFrame*16 {
+		combined = combined[:audioFrame*16]
+	}
+	s.buffer = combined
 }
 
 func (s *speakerBuffer) close() {
@@ -120,18 +147,25 @@ func (s *speakerBuffer) close() {
 
 // audioSession liga o microfone/alto-falante à chamada do meowcaller.
 type audioSession struct {
-	input    *multimedia.QAudioSource
-	output   *multimedia.QAudioSink
-	inIO     *qt.QIODevice
-	outIO    *qt.QIODevice
-	mic      *micSource
-	speaker  *speakerBuffer
-	inTimer  *qt.QTimer
-	outTimer *qt.QTimer
-	player   *meowcaller.Player
-	call     *meowcaller.Call
-	muted    bool
-	stopped  bool
+	input       *multimedia.QAudioSource
+	output      *multimedia.QAudioSink
+	inIO        *qt.QIODevice
+	outIO       *qt.QIODevice
+	inChannels  int
+	outChannels int
+	mic         *micSource
+	speaker     *speakerBuffer
+	inTimer     *qt.QTimer
+	outTimer    *qt.QTimer
+	player      *meowcaller.Player
+	call        *meowcaller.Call
+	muted       bool
+	stopped     bool
+
+	inRem      []byte
+	captureBuf []float32
+	playoutF32 []float32
+	playoutRaw []byte
 }
 
 func newAudioSession(call *meowcaller.Call, parent *qt.QObject) (*audioSession, error) {
@@ -139,43 +173,76 @@ func newAudioSession(call *meowcaller.Call, parent *qt.QObject) (*audioSession, 
 		return nil, errors.New("chamada inválida")
 	}
 
-	format := multimedia.NewQAudioFormat()
-	format.SetSampleRate(16000)
-	format.SetChannelCount(1)
-	format.SetSampleFormat(multimedia.QAudioFormat__Float)
-
 	inputDevice := multimedia.QMediaDevices_DefaultAudioInput()
 	if inputDevice == nil || inputDevice.IsNull() {
 		return nil, errors.New("microfone não encontrado")
 	}
+
 	outputDevice := multimedia.QMediaDevices_DefaultAudioOutput()
 	if outputDevice == nil || outputDevice.IsNull() {
 		return nil, errors.New("alto-falante não encontrado")
 	}
 
-	input := multimedia.NewQAudioSource6(inputDevice, format, parent)
-	input.SetBufferSize(3200)
-	output := multimedia.NewQAudioSink6(outputDevice, format, parent)
-	output.SetBufferSize(3200)
+	inFormat := multimedia.NewQAudioFormat()
+	defer inFormat.Delete()
+	inFormat.SetSampleRate(16000)
+	inFormat.SetChannelCount(1)
+	inFormat.SetChannelConfig(multimedia.QAudioFormat__ChannelConfigMono)
+	inFormat.SetSampleFormat(multimedia.QAudioFormat__Float)
+	inChannels := 1
+	if !inputDevice.IsFormatSupported(inFormat) {
+		inFormat.SetChannelCount(2)
+		inFormat.SetChannelConfig(multimedia.QAudioFormat__ChannelConfigStereo)
+		inChannels = 2
+	}
+
+	// Saída em estéreo (L=R): evita o bug do Qt6/PipeWire onde stream mono
+	// acaba mapeado apenas para o canal esquerdo do fone.
+	outFormat := multimedia.NewQAudioFormat()
+	defer outFormat.Delete()
+	outFormat.SetSampleRate(16000)
+	outFormat.SetChannelCount(2)
+	outFormat.SetChannelConfig(multimedia.QAudioFormat__ChannelConfigStereo)
+	outFormat.SetSampleFormat(multimedia.QAudioFormat__Float)
+	outChannels := 2
+	if !outputDevice.IsFormatSupported(outFormat) {
+		outFormat.SetChannelCount(1)
+		outFormat.SetChannelConfig(multimedia.QAudioFormat__ChannelConfigMono)
+		outChannels = 1
+	}
+
+	input := multimedia.NewQAudioSource6(inputDevice, inFormat, parent)
+	input.SetBufferSize(int64(8192 * inChannels))
+	output := multimedia.NewQAudioSink6(outputDevice, outFormat, parent)
+	output.SetBufferSize(int64(8192 * outChannels))
 
 	inIO := input.Start2()
 	if inIO == nil {
+		input.DeleteLater()
+		output.DeleteLater()
 		return nil, errors.New("formato de microfone não suportado")
 	}
 	outIO := output.Start2()
 	if outIO == nil {
 		input.Stop()
+		input.DeleteLater()
+		output.DeleteLater()
 		return nil, errors.New("formato de alto-falante não suportado")
 	}
 
 	s := &audioSession{
-		input:   input,
-		output:  output,
-		inIO:    inIO,
-		outIO:   outIO,
-		mic:     newMicSource(),
-		speaker: &speakerBuffer{},
-		call:    call,
+		input:       input,
+		output:      output,
+		inIO:        inIO,
+		outIO:       outIO,
+		inChannels:  inChannels,
+		outChannels: outChannels,
+		mic:         newMicSource(),
+		speaker:     &speakerBuffer{},
+		call:        call,
+		captureBuf:  make([]float32, 0, 1024),
+		playoutF32:  make([]float32, 0, 1024),
+		playoutRaw:  make([]byte, 0, 4096*outChannels),
 	}
 	s.player = call.Play(s.mic)
 	call.Receive(meowcaller.SinkFunc(func(frame []float32) {
@@ -199,36 +266,115 @@ func (s *audioSession) capture() {
 	if s.stopped || s.inIO == nil {
 		return
 	}
-	data := s.inIO.ReadWithMaxlen(4096)
-	if len(data) < 4 {
+	channels := max(1, s.inChannels)
+	frameBytes := channels * 4
+	data := s.inIO.ReadWithMaxlen(int64(4096 * channels))
+	if s.muted || len(data) == 0 {
+		s.inRem = s.inRem[:0]
 		return
 	}
-	samples := make([]float32, len(data)/4)
-	for i := range samples {
-		bits := uint32(data[i*4]) | uint32(data[i*4+1])<<8 |
-			uint32(data[i*4+2])<<16 | uint32(data[i*4+3])<<24
-		samples[i] = math.Float32frombits(bits)
+	if len(s.inRem) > 0 {
+		combined := make([]byte, len(s.inRem)+len(data))
+		copy(combined, s.inRem)
+		copy(combined[len(s.inRem):], data)
+		data = combined
+		s.inRem = s.inRem[:0]
 	}
-	s.mic.push(samples)
+	aligned := (len(data) / frameBytes) * frameBytes
+	if rem := len(data) - aligned; rem > 0 {
+		s.inRem = append(s.inRem[:0], data[aligned:]...)
+	}
+	if aligned == 0 {
+		return
+	}
+	s.captureBuf = decodeCapturePCM(s.captureBuf, data[:aligned], channels)
+	s.mic.push(s.captureBuf)
 }
 
 func (s *audioSession) playout() {
-	if s.stopped || s.outIO == nil {
+	if s.stopped || s.outIO == nil || s.output == nil {
 		return
 	}
-	samples := s.speaker.pop(4096 / 4)
-	if len(samples) == 0 {
+	channels := max(1, s.outChannels)
+	frameBytes := channels * 4
+	free := int(s.output.BytesFree())
+	maxSamples := min(free/frameBytes, 1024)
+	if maxSamples <= 0 {
 		return
 	}
-	data := make([]byte, len(samples)*4)
-	for i, sample := range samples {
+	s.playoutF32 = s.speaker.popInto(s.playoutF32, maxSamples)
+	if len(s.playoutF32) == 0 {
+		return
+	}
+	s.playoutRaw = encodePlayoutPCM(s.playoutRaw, s.playoutF32, channels)
+	rawLen := len(s.playoutRaw)
+	written := int(s.outIO.Write2(s.playoutRaw))
+	if written >= 0 && written < rawLen {
+		writtenSamples := written / frameBytes
+		if writtenSamples < len(s.playoutF32) {
+			s.speaker.pushFront(s.playoutF32[writtenSamples:])
+		}
+	}
+}
+
+// encodePlayoutPCM serializa amostras mono float32 em PCM little-endian,
+// replicando a mesma amostra para todos os canais (L=R em estéreo).
+func encodePlayoutPCM(dst []byte, samples []float32, channels int) []byte {
+	if channels < 1 {
+		channels = 1
+	}
+	rawLen := len(samples) * channels * 4
+	if cap(dst) < rawLen {
+		dst = make([]byte, rawLen)
+	} else {
+		dst = dst[:rawLen]
+	}
+	off := 0
+	for _, sample := range samples {
 		bits := math.Float32bits(sample)
-		data[i*4] = byte(bits)
-		data[i*4+1] = byte(bits >> 8)
-		data[i*4+2] = byte(bits >> 16)
-		data[i*4+3] = byte(bits >> 24)
+		b0, b1, b2, b3 := byte(bits), byte(bits>>8), byte(bits>>16), byte(bits>>24)
+		for ch := 0; ch < channels; ch++ {
+			dst[off] = b0
+			dst[off+1] = b1
+			dst[off+2] = b2
+			dst[off+3] = b3
+			off += 4
+		}
 	}
-	s.outIO.Write2(data)
+	return dst
+}
+
+// decodeCapturePCM decodifica PCM float32 little-endian para mono (média dos canais).
+func decodeCapturePCM(dst []float32, raw []byte, channels int) []float32 {
+	if channels < 1 {
+		channels = 1
+	}
+	frameBytes := channels * 4
+	frames := len(raw) / frameBytes
+	if cap(dst) < frames {
+		dst = make([]float32, frames)
+	} else {
+		dst = dst[:frames]
+	}
+	inv := float32(1.0) / float32(channels)
+	for i := 0; i < frames; i++ {
+		base := i * frameBytes
+		if channels == 1 {
+			bits := uint32(raw[base]) | uint32(raw[base+1])<<8 |
+				uint32(raw[base+2])<<16 | uint32(raw[base+3])<<24
+			dst[i] = math.Float32frombits(bits)
+			continue
+		}
+		var sum float32
+		for ch := 0; ch < channels; ch++ {
+			off := base + ch*4
+			bits := uint32(raw[off]) | uint32(raw[off+1])<<8 |
+				uint32(raw[off+2])<<16 | uint32(raw[off+3])<<24
+			sum += math.Float32frombits(bits)
+		}
+		dst[i] = sum * inv
+	}
+	return dst
 }
 
 func (s *audioSession) setMuted(muted bool) {
@@ -242,7 +388,7 @@ func (s *audioSession) setMuted(muted bool) {
 		return
 	}
 	s.mic.setDropped(false)
-	s.player.Play(s.mic)
+	s.player.Resume()
 }
 
 func (s *audioSession) close() {

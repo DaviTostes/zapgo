@@ -3,6 +3,7 @@ package modal
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/davitostes/zapgo/internal/ui/avatars"
 	"github.com/davitostes/zapgo/internal/ui/theme"
@@ -34,7 +35,9 @@ func List() *qt.QListWidget {
 // AddRow acrescenta uma linha (widget) à lista e devolve o item criado.
 func AddRow(list *qt.QListWidget, row *qt.QWidget) *qt.QListWidgetItem {
 	item := qt.NewQListWidgetItem2("")
-	item.SetSizeHint(qt.NewQSize2(10, 58))
+	sz := qt.NewQSize2(10, 58)
+	item.SetSizeHint(sz)
+	sz.Delete()
 	list.AddItemWithItem(item)
 	list.SetItemWidget(item, row)
 	return item
@@ -104,6 +107,18 @@ func NewRow(opts RowOptions) *RowWidget {
 		row.AddWidget3(caption.QWidget, 0, qt.AlignTop|qt.AlignRight)
 	}
 
+	// Deixa o clique chegar ao QListWidget (seleção/duplo clique).
+	for _, w := range []*qt.QWidget{avatar.QWidget, title.QWidget} {
+		w.SetAttribute(qt.WA_TransparentForMouseEvents)
+	}
+	if subtitle != nil {
+		subtitle.SetAttribute(qt.WA_TransparentForMouseEvents)
+	}
+	if caption != nil {
+		caption.SetAttribute(qt.WA_TransparentForMouseEvents)
+	}
+	root.SetAttribute(qt.WA_TransparentForMouseEvents)
+
 	root.SetLayout(row.QLayout)
 	return &RowWidget{Root: root, Avatar: avatar, Title: title, Subtitle: subtitle, Caption: caption}
 }
@@ -149,10 +164,34 @@ func fillAvatar(label *qt.QLabel, path, name, color string, size int) {
 
 // Initials devolve até duas letras para representar um nome.
 func Initials(name string) string {
-	name = strings.TrimPrefix(strings.TrimSpace(name), "~")
-	fields := strings.Fields(name)
+	name = strings.TrimSpace(name)
+	name = strings.TrimLeft(name, "~+")
+	rawFields := strings.Fields(name)
+	fields := make([]string, 0, len(rawFields))
+	for _, f := range rawFields {
+		for _, r := range f {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				fields = append(fields, f)
+				break
+			}
+		}
+	}
+	if len(fields) == 0 {
+		fields = rawFields
+	}
 	if len(fields) == 0 {
 		return "?"
+	}
+	firstLetter := func(s string) string {
+		for _, r := range s {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return strings.ToUpper(string(r))
+			}
+		}
+		for _, r := range s {
+			return strings.ToUpper(string(r))
+		}
+		return ""
 	}
 	if len(fields) == 1 {
 		runes := []rune(fields[0])
@@ -162,14 +201,16 @@ func Initials(name string) string {
 		if len(runes) >= 2 && isDigits(fields[0]) {
 			return string(runes[len(runes)-2:])
 		}
-		return strings.ToUpper(string(runes[0]))
-	}
-	first := []rune(fields[0])
-	second := []rune(fields[1])
-	if len(first) == 0 || len(second) == 0 {
+		if ch := firstLetter(fields[0]); ch != "" {
+			return ch
+		}
 		return "?"
 	}
-	return strings.ToUpper(string(first[0]) + string(second[0]))
+	a, b := firstLetter(fields[0]), firstLetter(fields[1])
+	if a == "" || b == "" {
+		return "?"
+	}
+	return a + b
 }
 
 func isDigits(s string) bool {

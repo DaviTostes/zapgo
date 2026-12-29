@@ -17,12 +17,7 @@ func (d *DB) ImportBatch(messages []Message, medias []Media) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	messageStmt, err := tx.Prepare(`
-		INSERT INTO messages (
-			id, chat_jid, sender_jid, sender_name, from_me, ts, kind, text,
-			caption, quoted_id, status, revoked, view_once, read_local
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO NOTHING`)
+	messageStmt, err := tx.Prepare(insertMessageSQL)
 	if err != nil {
 		return 0, err
 	}
@@ -30,11 +25,7 @@ func (d *DB) ImportBatch(messages []Message, medias []Media) (int, error) {
 
 	inserted := 0
 	for _, m := range messages {
-		res, err := messageStmt.Exec(
-			m.ID, m.ChatJID, m.SenderJID, m.SenderName, boolInt(m.FromMe), m.Timestamp,
-			m.Kind, m.Text, m.Caption, m.QuotedID, m.Status, boolInt(m.Revoked),
-			boolInt(m.ViewOnce), boolInt(m.ReadLocal),
-		)
+		res, err := messageStmt.Exec(insertMessageArgs(m)...)
 		if err != nil {
 			return inserted, fmt.Errorf("importar mensagem %s: %w", m.ID, err)
 		}

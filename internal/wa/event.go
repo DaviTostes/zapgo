@@ -15,6 +15,9 @@ const (
 	EventRefresh        EventType = "refresh"
 	EventMedia          EventType = "media"
 	EventMessageUpdated EventType = "message-updated"
+	EventMessageDeleted EventType = "message-deleted"
+	EventChatCleared    EventType = "chat-cleared"
+	EventChatDeleted    EventType = "chat-deleted"
 	EventReaction       EventType = "reaction"
 	EventIncomingCall   EventType = "incoming-call"
 	EventCallState      EventType = "call-state"
@@ -39,6 +42,7 @@ type Event struct {
 	SenderJID  string
 	SenderName string
 	Typing     bool
+	Recording  bool
 
 	Progress int
 	Label    string

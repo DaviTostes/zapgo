@@ -35,7 +35,7 @@ func TestChatAndMessageFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetChat: %v", err)
 	}
-	if chat.UnreadCount != 1 || chat.Preview != "oi" || chat.Name != "Fulano" {
+	if chat.UnreadCount != 1 || chat.Preview != "oi" || chat.Name != "~Fulano" {
 		t.Fatalf("conversa inesperada: %+v", chat)
 	}
 
@@ -207,5 +207,37 @@ func TestDisplayNameMarksUnknownContacts(t *testing.T) {
 	named := Chat{JID: "5511999999999@s.whatsapp.net", Kind: "dm", Name: "Ana"}
 	if got := named.DisplayName(); got != "Ana" {
 		t.Fatalf("DM com nome = %q", got)
+	}
+}
+
+func TestDuplicateRecentMessages(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	chatJID := "5511999999999@s.whatsapp.net"
+	first := Message{ID: "d1", ChatJID: chatJID, SenderJID: chatJID, Timestamp: 10000, Kind: "text", Text: "mensagem repetida"}
+	if ok, err := db.InsertMessage(first); err != nil || !ok {
+		t.Fatalf("primeira: ok=%v err=%v", ok, err)
+	}
+	dup := Message{ID: "d2", ChatJID: chatJID, SenderJID: chatJID, Timestamp: 11000, Kind: "text", Text: "mensagem repetida"}
+	if ok, err := db.InsertMessage(dup); err != nil || ok {
+		t.Fatalf("duplicada deveria ser ignorada: ok=%v err=%v", ok, err)
+	}
+
+	// Álbum sem legenda: mensagens vazias não são tratadas como duplicadas.
+	for i, id := range []string{"i1", "i2", "i3"} {
+		m := Message{ID: id, ChatJID: chatJID, SenderJID: chatJID, Timestamp: int64(12000 + i*200), Kind: "image"}
+		if ok, err := db.InsertMessage(m); err != nil || !ok {
+			t.Fatalf("álbum %s: ok=%v err=%v", id, ok, err)
+		}
+	}
+
+	// Mesmo texto muito depois é permitido.
+	later := Message{ID: "d3", ChatJID: chatJID, SenderJID: chatJID, Timestamp: 30000, Kind: "text", Text: "mensagem repetida"}
+	if ok, err := db.InsertMessage(later); err != nil || !ok {
+		t.Fatalf("mensagem posterior: ok=%v err=%v", ok, err)
 	}
 }

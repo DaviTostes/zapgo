@@ -1,7 +1,9 @@
 package icons
 
 import (
+	"fmt"
 	"math"
+	"sync"
 
 	qt "github.com/mappu/miqt/qt6"
 )
@@ -12,8 +14,7 @@ type TrayOption struct {
 	Name string
 }
 
-// TrayOptions lista as opções de ícone da bandeja. A primeira é o logo do app;
-// as demais são desenhadas em tempo de execução, sempre em tamanho nítido.
+// TrayOptions lista as opções de ícone da bandeja.
 func TrayOptions() []TrayOption {
 	return []TrayOption{
 		{ID: "padrao", Name: "ZapGo"},
@@ -40,48 +41,130 @@ func isTrayOption(id string) bool {
 	return false
 }
 
-// TrayIcon devolve o ícone de bandeja escolhido, com tamanhos de 16 a 128 px.
+var (
+	trayMu    sync.Mutex
+	trayCache = map[string]*qt.QIcon{}
+)
+
+func trayKey(prefix, id, accent, accent2 string) string {
+	if id == "bolha" {
+		return fmt.Sprintf("%s|%s|%s|%s", prefix, id, accent, accent2)
+	}
+	return fmt.Sprintf("%s|%s", prefix, id)
+}
+
+// TrayIcon devolve o ícone de bandeja escolhido (em cache), com tamanhos de 16 a 128 px.
 // accent e accent2 são usados pela opção "Bolha", que acompanha o tema.
 func TrayIcon(id, accent, accent2 string) *qt.QIcon {
 	if id == "" || id == "padrao" || !isTrayOption(id) {
 		return App()
 	}
 
+	key := trayKey("full", id, accent, accent2)
+	trayMu.Lock()
+	if cached, ok := trayCache[key]; ok {
+		trayMu.Unlock()
+		return cached
+	}
+	trayMu.Unlock()
+
 	icon := qt.NewQIcon()
 	for _, size := range []int{16, 22, 24, 32, 48, 64, 128} {
 		if pixmap := trayPixmap(id, accent, accent2, size); pixmap != nil {
 			icon.AddPixmap(pixmap)
+			pixmap.Delete()
 		}
 	}
 	if icon.IsNull() {
+		icon.Delete()
 		return App()
 	}
+
+	trayMu.Lock()
+	trayCache[key] = icon
+	trayMu.Unlock()
 	return icon
 }
 
-// IconFromFile carrega uma imagem do usuário e a centraliza em quadrados,
-// preservando a proporção original para não distorcer logos.
-func IconFromFile(path string) *qt.QIcon {
-	base := qt.NewQPixmap4(path)
-	if base.IsNull() {
-		return nil
+// TrayPreview devolve uma prévia leve em tamanho único para a tela de Configurações.
+func TrayPreview(id, accent, accent2 string, size int) *qt.QIcon {
+	if id == "" || id == "padrao" || !isTrayOption(id) {
+		return App()
 	}
+	if size <= 0 {
+		size = 36
+	}
+	key := trayKey(fmt.Sprintf("prev%d", size), id, accent, accent2)
+	trayMu.Lock()
+	if cached, ok := trayCache[key]; ok {
+		trayMu.Unlock()
+		return cached
+	}
+	trayMu.Unlock()
+
+	pix := trayPixmap(id, accent, accent2, size)
+	if pix == nil {
+		return App()
+	}
+	icon := qt.NewQIcon2(pix)
+	pix.Delete()
+
+	trayMu.Lock()
+	trayCache[key] = icon
+	trayMu.Unlock()
+	return icon
+}
+
+// IconFromFile carrega uma imagem do usuário (redimensionada na leitura) e a centraliza em quadrados.
+func IconFromFile(path string) *qt.QIcon {
+	reader := qt.NewQImageReader3(path)
+	defer reader.Delete()
+	reader.SetAutoTransform(true)
+	if reader.CanRead() {
+		if sz := reader.Size(); sz != nil {
+			w, h := sz.Width(), sz.Height()
+			sz.Delete()
+			if w > 128 || h > 128 {
+				scale := math.Min(128.0/float64(w), 128.0/float64(h))
+				qsz := qt.NewQSize2(max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale))))
+				reader.SetScaledSize(qsz)
+				qsz.Delete()
+			}
+		}
+	}
+	base := qt.QPixmap_FromImageReader(reader)
+	if base == nil || base.IsNull() {
+		if base != nil {
+			base.Delete()
+		}
+		base = qt.NewQPixmap4(path)
+		if base.IsNull() {
+			base.Delete()
+			return nil
+		}
+	}
+	defer base.Delete()
 
 	icon := qt.NewQIcon()
+	transparent := qt.NewQColor6("transparent")
+	defer transparent.Delete()
 	for _, size := range []int{16, 22, 24, 32, 48, 64, 128} {
 		scaled := base.Scaled3(size, size, qt.KeepAspectRatio, qt.SmoothTransformation)
 		if scaled.IsNull() {
 			continue
 		}
 		canvas := qt.NewQPixmap2(size, size)
-		canvas.FillWithFillColor(qt.NewQColor6("transparent"))
+		canvas.FillWithFillColor(transparent)
 		painter := qt.NewQPainter2(canvas.QPaintDevice)
 		painter.SetRenderHint2(qt.QPainter__SmoothPixmapTransform, true)
 		painter.DrawPixmap9((size-scaled.Width())/2, (size-scaled.Height())/2, scaled)
 		painter.End()
+		painter.Delete()
 		icon.AddPixmap(canvas)
+		canvas.Delete()
 	}
 	if icon.IsNull() {
+		icon.Delete()
 		return nil
 	}
 	return icon
@@ -89,9 +172,12 @@ func IconFromFile(path string) *qt.QIcon {
 
 func trayPixmap(id, accent, accent2 string, size int) *qt.QPixmap {
 	pixmap := qt.NewQPixmap2(size, size)
-	pixmap.FillWithFillColor(qt.NewQColor6("transparent"))
+	transparent := qt.NewQColor6("transparent")
+	pixmap.FillWithFillColor(transparent)
+	transparent.Delete()
 
 	painter := qt.NewQPainter2(pixmap.QPaintDevice)
+	defer painter.Delete()
 	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
 	painter.SetRenderHint2(qt.QPainter__SmoothPixmapTransform, true)
 	painter.Scale(float64(size)/128, float64(size)/128)
@@ -100,7 +186,9 @@ func trayPixmap(id, accent, accent2 string, size int) *qt.QPixmap {
 	drawTrayTile(painter, from, to)
 
 	white := qt.NewQColor6("#ffffff")
+	defer white.Delete()
 	brush := qt.NewQBrush3(white)
+	defer brush.Delete()
 
 	switch id {
 	case "bolha":
@@ -116,7 +204,7 @@ func trayPixmap(id, accent, accent2 string, size int) *qt.QPixmap {
 	case "sol":
 		drawTraySun(painter, brush, white)
 	case "folha":
-		drawTrayLeaf(painter, brush, white)
+		drawTrayLeaf(painter, brush)
 	case "sinal":
 		drawTraySignal(painter, brush, white)
 	case "monograma":
@@ -131,6 +219,7 @@ func trayPixmap(id, accent, accent2 string, size int) *qt.QPixmap {
 		painter.SetPenWithPen(pen)
 		painter.SetBrushWithStyle(qt.NoBrush)
 		painter.DrawEllipse2(35, 35, 58, 58)
+		pen.Delete()
 	}
 
 	painter.End()
@@ -167,19 +256,28 @@ func trayPalette(id, accent, accent2 string) (string, string) {
 
 func drawTrayTile(painter *qt.QPainter, from, to string) {
 	gradient := qt.NewQLinearGradient3(16, 12, 112, 116)
-	gradient.SetColorAt(0, qt.NewQColor6(from))
-	gradient.SetColorAt(1, qt.NewQColor6(to))
+	cFrom := qt.NewQColor6(from)
+	cTo := qt.NewQColor6(to)
+	gradient.SetColorAt(0, cFrom)
+	gradient.SetColorAt(1, cTo)
+	cFrom.Delete()
+	cTo.Delete()
 
+	gradBrush := qt.NewQBrush10(gradient.QGradient)
 	painter.SetPenWithStyle(qt.NoPen)
-	painter.SetBrush(qt.NewQBrush10(gradient.QGradient))
+	painter.SetBrush(gradBrush)
 	painter.DrawRoundedRect2(8, 8, 112, 112, 30, 30)
+	gradBrush.Delete()
+	gradient.Delete()
 
-	// Aresta clara: dá relevo ao ícone em bandejas escuras.
-	pen := qt.NewQPen3(qt.NewQColor11(255, 255, 255, 40))
+	edgeColor := qt.NewQColor11(255, 255, 255, 40)
+	pen := qt.NewQPen3(edgeColor)
 	pen.SetWidthF(1.5)
 	painter.SetPenWithPen(pen)
 	painter.SetBrushWithStyle(qt.NoBrush)
 	painter.DrawRoundedRect2(9, 9, 110, 110, 29, 29)
+	pen.Delete()
+	edgeColor.Delete()
 }
 
 func drawTrayBubble(painter *qt.QPainter, brush *qt.QBrush) {
@@ -193,13 +291,16 @@ func drawTrayBubble(painter *qt.QPainter, brush *qt.QBrush) {
 	tail.LineTo2(62, 83)
 	tail.CloseSubpath()
 	painter.FillPath(tail, brush)
+	tail.Delete()
 
-	// Os pontinhos usam um tom escuro translúcido em vez de recortar o
-	// gradiente, o que mantém o ícone legível em qualquer tamanho.
-	painter.SetBrush(qt.NewQBrush3(qt.NewQColor11(0, 0, 0, 80)))
+	dotColor := qt.NewQColor11(0, 0, 0, 80)
+	dotBrush := qt.NewQBrush3(dotColor)
+	painter.SetBrush(dotBrush)
 	for _, x := range []int{44, 64, 84} {
 		painter.DrawEllipse2(x-6, 51, 12, 12)
 	}
+	dotBrush.Delete()
+	dotColor.Delete()
 }
 
 func drawTrayBolt(painter *qt.QPainter, brush *qt.QBrush) {
@@ -215,6 +316,7 @@ func drawTrayBolt(painter *qt.QPainter, brush *qt.QBrush) {
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
 	painter.FillPath(path, brush)
+	path.Delete()
 }
 
 func drawTrayHeart(painter *qt.QPainter, brush *qt.QBrush) {
@@ -231,6 +333,7 @@ func drawTrayHeart(painter *qt.QPainter, brush *qt.QBrush) {
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
 	painter.FillPath(path, brush)
+	path.Delete()
 }
 
 func drawTrayStar(painter *qt.QPainter, brush *qt.QBrush) {
@@ -255,17 +358,22 @@ func drawTrayStar(painter *qt.QPainter, brush *qt.QBrush) {
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
 	painter.FillPath(path, brush)
+	path.Delete()
 }
 
 func drawTrayMoon(painter *qt.QPainter, brush *qt.QBrush) {
-	path := qt.NewQPainterPath()
-	path.SetFillRule(qt.OddEvenFill)
-	path.AddEllipse2(22, 20, 84, 84)
-	path.AddEllipse2(48, 8, 84, 84)
+	// Subtração booleana de caminhos produz um crescente limpo dentro da área do ícone.
+	outer := qt.NewQPainterPath()
+	outer.AddEllipse2(24, 22, 80, 80)
+	cut := qt.NewQPainterPath()
+	cut.AddEllipse2(50, 12, 76, 76)
+	crescent := outer.Subtracted(cut)
 
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
-	painter.FillPath(path, brush)
+	painter.FillPath(crescent, brush)
+	cut.Delete()
+	outer.Delete()
 }
 
 func drawTraySun(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
@@ -284,9 +392,10 @@ func drawTraySun(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
 			int(64+math.Cos(angle)*outer), int(64+math.Sin(angle)*outer),
 		)
 	}
+	pen.Delete()
 }
 
-func drawTrayLeaf(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
+func drawTrayLeaf(painter *qt.QPainter, brush *qt.QBrush) {
 	path := qt.NewQPainterPath()
 	path.MoveTo2(62, 104)
 	path.CubicTo2(26, 88, 18, 48, 34, 24)
@@ -297,14 +406,18 @@ func drawTrayLeaf(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
 	painter.FillPath(path, brush)
+	path.Delete()
 
-	pen := qt.NewQPen3(qt.NewQColor11(0, 0, 0, 55))
+	veinColor := qt.NewQColor11(0, 0, 0, 55)
+	pen := qt.NewQPen3(veinColor)
 	pen.SetWidthF(4)
 	pen.SetCapStyle(qt.RoundCap)
 	painter.SetPenWithPen(pen)
 	painter.DrawLine2(62, 100, 52, 38)
 	painter.DrawLine2(53, 47, 38, 42)
 	painter.DrawLine2(50, 62, 34, 60)
+	pen.Delete()
+	veinColor.Delete()
 }
 
 func drawTraySignal(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
@@ -317,6 +430,7 @@ func drawTraySignal(painter *qt.QPainter, brush *qt.QBrush, white *qt.QColor) {
 	for _, radius := range []int{24, 38, 52} {
 		painter.DrawArc3(64-radius, 88-radius, radius*2, radius*2, 45*16, 90*16)
 	}
+	pen.Delete()
 
 	painter.SetPenWithStyle(qt.NoPen)
 	painter.SetBrush(brush)
@@ -332,4 +446,5 @@ func drawTrayMonogram(painter *qt.QPainter, white *qt.QColor) {
 	painter.SetFont(font)
 	painter.SetPen(white)
 	painter.DrawText7(0, 3, 128, 118, int(qt.AlignCenter), "Z")
+	font.Delete()
 }

@@ -18,6 +18,7 @@ import (
 // Create abre o fluxo de criação de grupo.
 func Create(parent *qt.QWidget, mgr *wa.Manager, onCreated func(store.Chat)) {
 	shell := modal.NewShell(parent, "Novo grupo", "Dê um nome ao grupo e informe os telefones dos participantes.")
+	defer shell.DeleteLater()
 	shell.SetMinimumWidth(500)
 
 	nameInput := qt.NewQLineEdit2()
@@ -39,15 +40,21 @@ func Create(parent *qt.QWidget, mgr *wa.Manager, onCreated func(store.Chat)) {
 	shell.Add(errLabel.QWidget)
 
 	cancel := modal.Secondary("Cancelar")
+	cancel.SetAutoDefault(false)
 	create := modal.Primary("Criar grupo")
-	create.SetDefault(true)
+	create.SetAutoDefault(false)
+	create.SetDefault(false)
 
 	fail := func(message string) {
 		errLabel.SetText(message)
 		errLabel.SetVisible(true)
 	}
 
+	submitted := false
 	submit := func() {
+		if submitted {
+			return
+		}
 		name := strings.TrimSpace(nameInput.Text())
 		var phones []string
 		for _, phone := range strings.Split(phonesInput.Text(), ",") {
@@ -68,6 +75,7 @@ func Create(parent *qt.QWidget, mgr *wa.Manager, onCreated func(store.Chat)) {
 			return
 		}
 
+		submitted = true
 		shell.Accept()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -96,14 +104,21 @@ func Create(parent *qt.QWidget, mgr *wa.Manager, onCreated func(store.Chat)) {
 	shell.Exec()
 }
 
+var infoLoading = map[string]bool{}
+
 // ShowInfo abre a janela de informações do grupo.
 func ShowInfo(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat) {
+	if infoLoading[chat.JID] {
+		return
+	}
+	infoLoading[chat.JID] = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		details, err := mgr.GroupDetails(ctx, chat.JID)
 
 		mainthread.Start(func() {
+			delete(infoLoading, chat.JID)
 			if err != nil {
 				modal.Error(parent, "Grupo", err.Error())
 				return
@@ -117,6 +132,7 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 	t := theme.Current()
 
 	shell := modal.NewShell(parent, "Informações do grupo", "Participantes, link de convite e administração.")
+	defer shell.DeleteLater()
 	shell.SetMinimumWidth(660)
 	shell.Resize(700, 640)
 
@@ -127,51 +143,81 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 	headerText := qt.NewQVBoxLayout2()
 	headerText.SetSpacing(4)
 	groupName := qt.NewQLabel3(details.Name)
-	groupName.SetStyleSheet("font-size:18px;font-weight:700;")
+	groupName.SetObjectName(*qt.NewQAnyStringView3("modalHeading"))
 	groupName.SetWordWrap(true)
 	headerText.AddWidget(groupName.QWidget)
-	headerText.AddWidget(modal.Hint(fmt.Sprintf("Grupo · %d participantes", len(details.Participants))).QWidget)
+	partText := fmt.Sprintf("Grupo · %d participantes", len(details.Participants))
+	if len(details.Participants) == 1 {
+		partText = "Grupo · 1 participante"
+	}
+	headerText.AddWidget(modal.Hint(partText).QWidget)
 	header.AddLayout2(headerText.QLayout, 1)
+
+	editNameBtn := modal.Secondary("Renomear")
+	editTopicBtn := modal.Secondary("Descrição")
+	headerActions := qt.NewQHBoxLayout2()
+	headerActions.SetSpacing(6)
+	headerActions.AddWidget(editNameBtn.QWidget)
+	headerActions.AddWidget(editTopicBtn.QWidget)
+	header.AddLayout(headerActions.QLayout)
 	shell.AddLayout(header.QLayout)
 
 	topicText := strings.TrimSpace(details.Topic)
 	if topicText == "" {
 		topicText = "Sem descrição"
 	}
+	topicCard := qt.NewQFrame2()
+	topicCard.SetObjectName(*qt.NewQAnyStringView3("modalCard"))
+	topicLayout := qt.NewQVBoxLayout2()
+	topicLayout.SetContentsMargins(14, 10, 14, 10)
 	topic := qt.NewQLabel3(topicText)
-	topic.SetObjectName(*qt.NewQAnyStringView3("modalCard"))
 	topic.SetWordWrap(true)
-	shell.Add(topic.QWidget)
+	topicLayout.AddWidget(topic.QWidget)
+	topicCard.SetLayout(topicLayout.QLayout)
+	shell.Add(topicCard.QWidget)
 
 	link := qt.NewQLineEdit2()
 	link.SetReadOnly(true)
 	link.SetText(details.InviteLink)
 	link.SetPlaceholderText("Link de convite indisponível")
 
+	copyTimer := qt.NewQTimer2(shell.QObject)
+	copyTimer.SetSingleShot(true)
+
 	copyLink := modal.Secondary("Copiar link")
+	copyLink.SetEnabled(details.InviteLink != "")
+	copyTimer.OnTimeout(func() { copyLink.SetText("Copiar link") })
 	copyLink.OnClicked(func() {
 		if details.InviteLink == "" {
 			return
 		}
 		qt.QGuiApplication_Clipboard().SetText(details.InviteLink)
 		copyLink.SetText("Copiado!")
-		copyTimer := qt.NewQTimer2(shell.QObject)
-		copyTimer.SetSingleShot(true)
-		copyTimer.OnTimeout(func() { copyLink.SetText("Copiar link") })
 		copyTimer.Start(1500)
 	})
+
+	resetLink := modal.Secondary("Redefinir")
+	resetLink.SetEnabled(details.InviteLink != "")
 
 	linkRow := qt.NewQHBoxLayout2()
 	linkRow.SetSpacing(8)
 	linkRow.AddWidget2(link.QWidget, 1)
 	linkRow.AddWidget(copyLink.QWidget)
+	linkRow.AddWidget(resetLink.QWidget)
 
 	shell.Add(modal.Section("Link de convite").QWidget)
 	shell.AddLayout(linkRow.QLayout)
 
 	participants := modal.List()
+	adminBtn := modal.Secondary("Admin")
+	adminBtn.SetEnabled(false)
 	removeBtn := modal.Secondary("Remover")
 	removeBtn.SetEnabled(false)
+
+	participantAdmin := map[string]bool{}
+	for _, p := range details.Participants {
+		participantAdmin[p.JID] = p.IsAdmin || p.IsSuperAdmin
+	}
 
 	type avatarTarget struct {
 		row   *modal.RowWidget
@@ -200,9 +246,9 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 		}
 		caption := ""
 		if participant.IsSuperAdmin {
-			caption = "criador"
+			caption = "Criador"
 		} else if participant.IsAdmin {
-			caption = "admin"
+			caption = "Admin"
 		}
 		avatarJID := participant.AvatarJID
 		if avatarJID == "" {
@@ -218,29 +264,208 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 			BadgeColor: color,
 		})
 		item := modal.AddRowWidget(participants, row)
-		item.SetData(300, qt.NewQVariant11(participant.JID))
+		v := qt.NewQVariant11(participant.JID)
+		item.SetData(300, v)
+		v.Delete()
 		avatarTargets = append(avatarTargets, avatarTarget{row: row, jid: avatarJID, name: name, color: color})
 		avatarJIDs = append(avatarJIDs, avatarJID)
 	}
 
+	closed := false
+	busy := false
+
+	selectedJID := func() string {
+		item := participants.CurrentItem()
+		if item == nil {
+			return ""
+		}
+		if v := item.Data(300); v != nil {
+			return v.ToString()
+		}
+		return ""
+	}
+	refreshAdminBtn := func() {
+		jid := selectedJID()
+		if jid == "" {
+			adminBtn.SetText("Admin")
+			adminBtn.SetEnabled(false)
+			return
+		}
+		if participantAdmin[jid] {
+			adminBtn.SetText("Tirar admin")
+		} else {
+			adminBtn.SetText("Tornar admin")
+		}
+		adminBtn.SetEnabled(!busy)
+	}
+
 	participants.OnItemSelectionChanged(func() {
-		removeBtn.SetEnabled(participants.CurrentItem() != nil)
+		removeBtn.SetEnabled(!busy && participants.CurrentItem() != nil)
+		refreshAdminBtn()
 	})
 
 	shell.Add(modal.Section(fmt.Sprintf("Participantes (%d)", len(details.Participants))).QWidget)
 	shell.AddExpanding(participants.QWidget)
 
 	addBtn := modal.Secondary("Adicionar")
+	leaveBtn := modal.Danger("Sair do grupo")
+
+	setBusy := func(state bool) {
+		busy = state
+		addBtn.SetEnabled(!state)
+		leaveBtn.SetEnabled(!state)
+		editNameBtn.SetEnabled(!state)
+		editTopicBtn.SetEnabled(!state)
+		resetLink.SetEnabled(!state && details.InviteLink != "")
+		removeBtn.SetEnabled(!state && participants.CurrentItem() != nil)
+		refreshAdminBtn()
+	}
+
+	editNameBtn.OnClicked(func() {
+		if busy {
+			return
+		}
+		newName, ok := modal.PromptWithPlaceholder(shell.QWidget, "Renomear grupo", "Novo nome do grupo:", details.Name, "Nome do grupo")
+		if !ok || strings.TrimSpace(newName) == "" || strings.TrimSpace(newName) == details.Name {
+			return
+		}
+		setBusy(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := mgr.SetGroupName(ctx, chat.JID, newName)
+			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
+				if err != nil {
+					modal.Error(shell.QWidget, "Renomear grupo", err.Error())
+					return
+				}
+				details.Name = strings.TrimSpace(newName)
+				groupName.SetText(details.Name)
+			})
+		}()
+	})
+
+	editTopicBtn.OnClicked(func() {
+		if busy {
+			return
+		}
+		newTopic, ok := modal.PromptWithPlaceholder(shell.QWidget, "Descrição do grupo", "Nova descrição (vazio remove):", details.Topic, "Descrição do grupo")
+		if !ok {
+			return
+		}
+		setBusy(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := mgr.SetGroupTopic(ctx, chat.JID, newTopic)
+			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
+				if err != nil {
+					modal.Error(shell.QWidget, "Descrição do grupo", err.Error())
+					return
+				}
+				details.Topic = strings.TrimSpace(newTopic)
+				if details.Topic == "" {
+					topic.SetText("Sem descrição")
+				} else {
+					topic.SetText(details.Topic)
+				}
+			})
+		}()
+	})
+
+	resetLink.OnClicked(func() {
+		if busy {
+			return
+		}
+		if !modal.Ask(shell.QWidget, modal.Confirm{
+			Title:   "Redefinir link de convite",
+			Message: "O link anterior deixará de funcionar. Deseja gerar um novo link?",
+			Confirm: "Redefinir",
+		}) {
+			return
+		}
+		setBusy(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			newLink, err := mgr.GroupInviteLink(ctx, chat.JID, true)
+			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
+				if err != nil {
+					modal.Error(shell.QWidget, "Redefinir link", err.Error())
+					return
+				}
+				details.InviteLink = newLink
+				link.SetText(newLink)
+				copyLink.SetEnabled(newLink != "")
+				resetLink.SetEnabled(newLink != "")
+			})
+		}()
+	})
+
+	adminBtn.OnClicked(func() {
+		if busy {
+			return
+		}
+		participantJID := selectedJID()
+		if participantJID == "" {
+			return
+		}
+		demote := participantAdmin[participantJID]
+		setBusy(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			var err error
+			if demote {
+				err = mgr.GroupDemote(ctx, chat.JID, participantJID)
+			} else {
+				err = mgr.GroupPromote(ctx, chat.JID, participantJID)
+			}
+			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
+				if err != nil {
+					modal.Error(shell.QWidget, "Permissão de admin", err.Error())
+					return
+				}
+				shell.Accept()
+				ShowInfo(parent, mgr, chat)
+			})
+		}()
+	})
+
 	addBtn.OnClicked(func() {
-		phone, ok := modal.Prompt(shell.QWidget, "Adicionar participante", "Telefone com DDI:", "")
+		if busy {
+			return
+		}
+		phone, ok := modal.PromptWithPlaceholder(shell.QWidget, "Adicionar participante", "Telefone com DDI:", "", "5511999999999")
 		if !ok || phone == "" {
 			return
 		}
+		setBusy(true)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			err := mgr.GroupAdd(ctx, chat.JID, phone)
 			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
 				if err != nil {
 					modal.Error(shell.QWidget, "Adicionar participante", err.Error())
 					return
@@ -252,6 +477,9 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 	})
 
 	removeBtn.OnClicked(func() {
+		if busy {
+			return
+		}
 		item := participants.CurrentItem()
 		if item == nil {
 			return
@@ -269,11 +497,16 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 		}) {
 			return
 		}
+		setBusy(true)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			err := mgr.GroupRemove(ctx, chat.JID, participantJID)
 			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
 				if err != nil {
 					modal.Error(shell.QWidget, "Remover participante", err.Error())
 					return
@@ -284,8 +517,10 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 		}()
 	})
 
-	leaveBtn := modal.Danger("Sair do grupo")
 	leaveBtn.OnClicked(func() {
+		if busy {
+			return
+		}
 		if !modal.Ask(shell.QWidget, modal.Confirm{
 			Title:   "Sair do grupo",
 			Message: "Tem certeza que deseja sair deste grupo?",
@@ -294,11 +529,16 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 		}) {
 			return
 		}
+		setBusy(true)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			err := mgr.GroupLeave(ctx, chat.JID)
 			mainthread.Start(func() {
+				if closed {
+					return
+				}
+				setBusy(false)
 				if err != nil {
 					modal.Error(shell.QWidget, "Sair do grupo", err.Error())
 					return
@@ -312,13 +552,12 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 	closeBtn.OnClicked(func() { shell.Accept() })
 
 	shell.FooterWith(
-		[]*qt.QPushButton{addBtn, removeBtn},
+		[]*qt.QPushButton{addBtn, adminBtn, removeBtn},
 		[]*qt.QPushButton{leaveBtn, closeBtn},
 	)
 
 	// As fotos dos participantes são baixadas em segundo plano e aplicadas
 	// nas linhas sem fechar o diálogo.
-	closed := false
 	avatarCtx, cancelAvatars := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelAvatars()
 	if len(avatarJIDs) > 0 {
@@ -342,6 +581,7 @@ func showDetails(parent *qt.QWidget, mgr *wa.Manager, chat store.Chat, details w
 
 	shell.Exec()
 	closed = true
+	copyTimer.Stop()
 }
 
 // formatPhone exibe um telefone com o prefixo internacional.

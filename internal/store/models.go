@@ -44,27 +44,40 @@ func (c Chat) DisplayName() string {
 
 // Message é uma mensagem persistida.
 type Message struct {
-	ID         string
-	ChatJID    string
-	SenderJID  string
-	SenderName string
-	FromMe     bool
-	Timestamp  int64
-	Kind       string
-	Text       string
-	Caption    string
-	QuotedID   string
-	Status     string
-	Revoked    bool
-	ViewOnce   bool
-	ReadLocal  bool
-	Starred    bool
-	Forwarded  int
+	ID                 string
+	ChatJID            string
+	SenderJID          string
+	SenderName         string
+	FromMe             bool
+	Timestamp          int64
+	Kind               string
+	Text               string
+	Caption            string
+	QuotedID           string
+	Status             string
+	Revoked            bool
+	ViewOnce           bool
+	ReadLocal          bool
+	Starred            bool
+	Forwarded          int
+	EditedAt           int64
+	EphemeralExpiresAt int64
+
+	LinkURL   string
+	LinkTitle string
+	LinkDesc  string
+	LinkThumb string
+
+	PollName       string
+	PollOptions    []string
+	PollSelectable int
+	PollVotes      map[int][]string
 
 	// Campos transitórios preenchidos nas consultas.
 	QuotedText   string
 	QuotedSender string
 	QuotedKind   string
+	QuotedFromMe bool
 	ChatName     string
 }
 
@@ -72,6 +85,9 @@ type Message struct {
 func (m Message) Content() string {
 	if m.Revoked {
 		return "Mensagem apagada"
+	}
+	if m.Kind == "poll" && strings.TrimSpace(m.PollName) != "" {
+		return m.PollName
 	}
 	if strings.TrimSpace(m.Text) != "" {
 		return m.Text
@@ -113,7 +129,7 @@ func MeaningfulName(name string) bool {
 		switch {
 		case r >= '0' && r <= '9':
 			continue
-		case r == '.' || r == ' ' || r == '+' || r == '-' || r == '(' || r == ')':
+		case r == '.' || r == ' ' || r == '+' || r == '-' || r == '(' || r == ')' || r == '~':
 			continue
 		case r == '•' || r == '*' || r == '·' || r == '…':
 			continue
@@ -122,6 +138,35 @@ func MeaningfulName(name string) bool {
 		}
 	}
 	return false
+}
+
+// FormatUnsavedName marca o nome de perfil (push/business) de um número não salvo
+// com o prefixo "~", evitando prefixo duplicado.
+func FormatUnsavedName(name string) string {
+	if !MeaningfulName(name) {
+		return ""
+	}
+	clean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(name), "~"))
+	if !MeaningfulName(clean) {
+		return ""
+	}
+	return "~" + clean
+}
+
+// FormatContactDisplayName aplica a regra canônica de exibição:
+// contato salvo (full_name) aparece exatamente como salvo; número não salvo
+// aparece como "~Nome" usando o nome do WhatsApp (push/business).
+func FormatContactDisplayName(fullName, pushName, businessName string) string {
+	if MeaningfulName(fullName) {
+		return strings.TrimSpace(fullName)
+	}
+	if formatted := FormatUnsavedName(pushName); formatted != "" {
+		return formatted
+	}
+	if formatted := FormatUnsavedName(businessName); formatted != "" {
+		return formatted
+	}
+	return ""
 }
 
 // PreferName devolve o primeiro nome com conteúdo real.

@@ -7,10 +7,18 @@ import (
 	"time"
 
 	"github.com/davitostes/zapgo/internal/store"
+	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 )
+
+func (m *Manager) handleClientEvent(cli *whatsmeow.Client, raw any) {
+	if !m.isCurrentClient(cli) {
+		return
+	}
+	m.handleEvent(raw)
+}
 
 // handleEvent normaliza os eventos do whatsmeow.
 func (m *Manager) handleEvent(raw any) {
@@ -46,10 +54,23 @@ func (m *Manager) handleEvent(raw any) {
 			m.handleSessionLost("dispositivo desconectado: " + evt.Reason.String())
 			return
 		}
+		m.mu.Lock()
+		m.connecting = false
+		m.mu.Unlock()
 		m.setError(fmt.Errorf("falha de conexão: %s", evt.Reason.String()))
 
 	case *events.StreamReplaced:
-		m.handleSessionLost("outra instância assumiu a sessão")
+		// Não apaga as credenciais pareadas: pode ser oscilação de conexão ou reconexão.
+		m.mu.Lock()
+		cs := m.cs
+		m.st.Connected = false
+		m.connecting = false
+		m.st.LastError = "outra instância assumiu a sessão; clique em tentar novamente para reconectar"
+		m.mu.Unlock()
+		m.notify()
+		if cs != nil {
+			go cs.client.Disconnect()
+		}
 
 	case *events.StreamError:
 		m.setError(fmt.Errorf("erro de conexão: %s", evt.Code))
@@ -79,40 +100,152 @@ func (m *Manager) handleEvent(raw any) {
 		go m.handleMediaRetry(evt)
 
 	case *events.PushName:
-		lid, phone := m.contactAliases(context.Background(), evt.JID)
-		m.applyContactNameAliases(normalizeJID(evt.JID), lid, phone, "", evt.NewPushName)
-		if !evt.JIDAlt.IsEmpty() {
-			altLid, altPhone := m.contactAliases(context.Background(), evt.JIDAlt)
-			m.applyContactNameAliases(normalizeJID(evt.JIDAlt), altLid, altPhone, "", evt.NewPushName)
-		}
+		go func() {
+			lid, phone := m.contactAliases(context.Background(), evt.JID)
+			m.applyContactNameAliases(normalizeJID(evt.JID), lid, phone, "", evt.NewPushName)
+			if !evt.JIDAlt.IsEmpty() {
+				altLid, altPhone := m.contactAliases(context.Background(), evt.JIDAlt)
+				m.applyContactNameAliases(normalizeJID(evt.JIDAlt), altLid, altPhone, "", evt.NewPushName)
+			}
+		}()
 
 	case *events.Contact:
 		if evt.Action != nil {
-			fullName := evt.Action.GetFullName()
-			if fullName == "" {
-				fullName = evt.Action.GetFirstName()
-			}
-			lid, phone := m.contactAliases(context.Background(), evt.JID)
-			if actionLid := evt.Action.GetLidJID(); actionLid != "" {
-				lid = actionLid
-			}
-			if actionPn := evt.Action.GetPnJID(); actionPn != "" {
-				phone = actionPn
-			}
-			m.applyContactNameAliases(normalizeJID(evt.JID), lid, phone, fullName, "")
+			go func() {
+				fullName := evt.Action.GetFullName()
+				if fullName == "" {
+					fullName = evt.Action.GetFirstName()
+				}
+				lid, phone := m.contactAliases(context.Background(), evt.JID)
+				if actionLid := evt.Action.GetLidJID(); actionLid != "" {
+					lid = actionLid
+				}
+				if actionPn := evt.Action.GetPnJID(); actionPn != "" {
+					phone = actionPn
+				}
+				m.applyContactNameAliases(normalizeJID(evt.JID), lid, phone, fullName, "")
+			}()
 		}
 
 	case *events.GroupInfo:
-		if evt.Name != nil && evt.Name.Name != "" {
-			jidStr := normalizeJID(evt.JID)
-			if jidStr != "" {
-				_ = m.db.SetChatName(jidStr, evt.Name.Name)
-				m.emitChat(jidStr)
+		go m.handleGroupInfo(evt)
+
+	case *events.JoinedGroup:
+		go m.handleJoinedGroup(evt)
+
+	case *events.Archive:
+		if evt.Action != nil {
+			chatJID := m.canonicalChatJID(evt.JID)
+			if chatJID != "" {
+				_ = m.db.SetChatArchived(chatJID, evt.Action.GetArchived())
+				m.emitChat(chatJID)
 			}
 		}
 
+	case *events.Pin:
+		if evt.Action != nil {
+			chatJID := m.canonicalChatJID(evt.JID)
+			if chatJID != "" {
+				_ = m.db.SetChatPinned(chatJID, evt.Action.GetPinned())
+				m.emitChat(chatJID)
+			}
+		}
+
+	case *events.Mute:
+		if evt.Action != nil {
+			chatJID := m.canonicalChatJID(evt.JID)
+			if chatJID != "" {
+				var until int64
+				if evt.Action.GetMuted() {
+					until = evt.Action.GetMuteEndTimestamp()
+					if until > 0 && until < 1_000_000_000_000 {
+						until *= 1000
+					}
+					if until == 0 {
+						until = time.Now().Add(365 * 24 * time.Hour).UnixMilli()
+					}
+				}
+				_ = m.db.SetChatMuted(chatJID, until)
+				m.emitChat(chatJID)
+			}
+		}
+
+	case *events.MarkChatAsRead:
+		if evt.Action != nil {
+			chatJID := m.canonicalChatJID(evt.JID)
+			if chatJID != "" {
+				if evt.Action.GetRead() {
+					_ = m.db.SetChatRead(chatJID)
+				} else {
+					_ = m.db.SetChatUnread(chatJID, 1)
+				}
+				m.emitChat(chatJID)
+			}
+		}
+
+	case *events.Star:
+		if evt.Action != nil && evt.MessageID != "" {
+			chatJID := m.canonicalChatJID(evt.ChatJID)
+			_ = m.db.SetStar(evt.MessageID, evt.Action.GetStarred())
+			if chatJID != "" {
+				m.emitUpdated(chatJID, evt.MessageID)
+			}
+		}
+
+	case *events.DeleteForMe:
+		if evt.MessageID != "" {
+			chatJID := m.canonicalChatJID(evt.ChatJID)
+			if err := m.db.DeleteMessageLocal(chatJID, evt.MessageID); err == nil {
+				m.emit(Event{Type: EventMessageDeleted, ChatJID: chatJID, MessageIDs: []string{evt.MessageID}})
+				if chatJID != "" {
+					m.emitChat(chatJID)
+				}
+			}
+		}
+
+	case *events.ClearChat:
+		chatJID := m.canonicalChatJID(evt.JID)
+		if chatJID != "" && m.db.ClearChat(chatJID) == nil {
+			m.emit(Event{Type: EventChatCleared, ChatJID: chatJID})
+			m.emitChat(chatJID)
+		}
+
+	case *events.DeleteChat:
+		chatJID := m.canonicalChatJID(evt.JID)
+		if chatJID != "" && m.db.DeleteChat(chatJID) == nil {
+			m.emit(Event{Type: EventChatDeleted, ChatJID: chatJID})
+			m.emit(Event{Type: EventRefresh})
+		}
+
+	case *events.Picture:
+		jidStr := m.canonicalChatJID(evt.JID)
+		if jidStr != "" {
+			go func() {
+				_ = m.db.ClearChatAvatar(jidStr)
+				if evt.Remove {
+					m.emitChat(jidStr)
+					return
+				}
+				m.avatarMu.Lock()
+				delete(m.avatarTried, jidStr)
+				m.avatarMu.Unlock()
+				m.EnsureAvatar(jidStr)
+			}()
+		}
+
+	case *events.BusinessName:
+		if evt.NewBusinessName != "" {
+			go func() {
+				lid, phone := m.contactAliases(context.Background(), evt.JID)
+				m.applyContactNameAliases(normalizeJID(evt.JID), lid, phone, "", evt.NewBusinessName)
+			}()
+		}
+
 	case *events.FavoriteSticker:
-		m.handleFavoriteSticker(evt)
+		go m.handleFavoriteSticker(evt)
+
+	case *events.AppState:
+		go m.handleAppStateSticker(evt)
 	}
 }
 
@@ -145,21 +278,44 @@ func (m *Manager) onConnected() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = cs.client.SendPresence(ctx, types.PresenceAvailable)
+		if m.OnlinePresenceEnabled() {
+			_ = cs.client.SendPresence(ctx, types.PresenceAvailable)
+		} else {
+			_ = cs.client.SendPresence(ctx, types.PresenceUnavailable)
+		}
 	}()
 	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		m.mergeDuplicateChats()
+		select {
+		case <-m.rootDone():
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+		if !m.isCurrentClient(cs.client) {
+			return
+		}
 		m.refreshDirectory()
 	}()
 	go func() {
-		time.Sleep(5 * time.Second)
+		select {
+		case <-m.rootDone():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		if !m.isCurrentClient(cs.client) {
+			return
+		}
 		m.syncStickerFavorites()
 	}()
 }
 
 // handleMessage persiste e publica uma mensagem recebida.
 func (m *Manager) handleMessage(evt *events.Message) {
+	if evt == nil {
+		return
+	}
+	if evt.RawMessage != nil {
+		evt.UnwrapRaw()
+	}
 	if m.applySpecial(evt, true) {
 		return
 	}
@@ -213,21 +369,36 @@ func (m *Manager) buildMessage(evt *events.Message, active bool) (store.Message,
 		status = "sent"
 	}
 
+	quotedText, quotedKind, quotedSender, quotedFromMe := m.quotedSnapshotFrom(evt)
+
 	msg := store.Message{
-		ID:         string(evt.Info.ID),
-		ChatJID:    m.canonicalChatJID(chatJIDFull),
-		SenderJID:  normalizeJID(evt.Info.Sender),
-		SenderName: sanitizeName(evt.Info.PushName),
-		FromMe:     evt.Info.IsFromMe,
-		Timestamp:  ts.UnixMilli(),
-		Kind:       kind,
-		Text:       text,
-		Caption:    caption,
-		QuotedID:   quotedIDFrom(evt.Message),
-		Status:     status,
-		ViewOnce:   evt.IsViewOnce,
-		ReadLocal:  active && !evt.Info.IsFromMe,
-		Forwarded:  forwardedLevelFrom(evt.Message),
+		ID:           string(evt.Info.ID),
+		ChatJID:      m.canonicalChatJID(chatJIDFull),
+		SenderJID:    normalizeJID(evt.Info.Sender),
+		SenderName:   sanitizeName(evt.Info.PushName),
+		FromMe:       evt.Info.IsFromMe,
+		Timestamp:    ts.UnixMilli(),
+		Kind:         kind,
+		Text:         text,
+		Caption:      caption,
+		QuotedID:     quotedIDFrom(evt.Message),
+		QuotedText:   quotedText,
+		QuotedKind:   quotedKind,
+		QuotedSender: quotedSender,
+		QuotedFromMe: quotedFromMe,
+		Status:       status,
+		ViewOnce:     evt.IsViewOnce || isViewOnceMessage(evt.Message),
+		ReadLocal:    active && !evt.Info.IsFromMe,
+		Forwarded:    forwardedLevelFrom(evt.Message),
+	}
+	if info := contextInfoFrom(evt.Message); info != nil && info.GetExpiration() > 0 {
+		msg.EphemeralExpiresAt = msg.Timestamp + int64(info.GetExpiration())*1000
+	}
+	if kind == "poll" {
+		msg.PollName, msg.PollOptions, msg.PollSelectable = pollDataFrom(evt.Message)
+		if msg.PollName != "" {
+			msg.Text = msg.PollName
+		}
 	}
 	if msg.ID == "" {
 		return store.Message{}, false
@@ -244,9 +415,17 @@ func (m *Manager) persistMessage(evt *events.Message, active, fromHistory bool) 
 
 	if !fromHistory && !msg.FromMe && msg.SenderJID != "" {
 		push := sanitizeName(evt.Info.PushName)
-		if push != "" {
-			lid, phone := m.contactAliases(context.Background(), evt.Info.Sender)
+		lid, phone := m.contactAliases(context.Background(), evt.Info.Sender)
+		if push != "" || lid != "" || phone != "" {
 			_ = m.db.UpsertContactAliases(msg.SenderJID, lid, phone, push, "", "")
+			m.invalidateContactCache()
+		}
+		// Resolve imediatamente o nome canônico (contato salvo sem "~", ou "~Nome" do WhatsApp)
+		// para evitar que a mensagem chegue com o pushName e "troque de nome" ao reabrir.
+		if resolved, err := m.db.ContactDisplayName(msg.SenderJID); err == nil && store.MeaningfulName(resolved) {
+			msg.SenderName = strings.TrimSpace(resolved)
+		} else if push != "" {
+			msg.SenderName = store.FormatUnsavedName(push)
 		}
 	}
 
@@ -255,6 +434,7 @@ func (m *Manager) persistMessage(evt *events.Message, active, fromHistory bool) 
 		return store.Message{}, store.Chat{}, false
 	}
 	m.persistMedia(msg.ID, evt.Message)
+	m.persistLink(msg.ID, evt.Message, fromHistory)
 	if mentions := mentionedJIDsFrom(evt.Message); len(mentions) > 0 {
 		_ = m.db.SetMentions(msg.ID, mentions)
 	}
@@ -264,10 +444,11 @@ func (m *Manager) persistMessage(evt *events.Message, active, fromHistory bool) 
 	}
 
 	chatName := ""
-	if !msg.FromMe && strings.HasSuffix(msg.ChatJID, "@g.us") == false {
-		chatName = sanitizeName(evt.Info.PushName)
-		if name, err := m.db.ContactDisplayName(msg.ChatJID); err == nil && name != "" {
-			chatName = name
+	if !msg.FromMe && !strings.HasSuffix(msg.ChatJID, "@g.us") {
+		if name, err := m.db.ContactDisplayName(msg.ChatJID); err == nil && store.MeaningfulName(name) {
+			chatName = strings.TrimSpace(name)
+		} else if push := sanitizeName(evt.Info.PushName); push != "" {
+			chatName = store.FormatUnsavedName(push)
 		}
 	}
 	increment := !msg.FromMe && !active
@@ -283,9 +464,14 @@ func (m *Manager) applySpecial(evt *events.Message, emit bool) bool {
 		return false
 	}
 
-	chatJID := normalizeJID(evt.Info.Chat)
+	unwrapped := unwrapMessage(evt.Message)
+	chatJID := m.canonicalChatJID(evt.Info.Chat)
 
-	if reaction := evt.Message.GetReactionMessage(); reaction != nil {
+	if m.handlePollUpdate(evt) {
+		return true
+	}
+
+	if reaction := unwrapped.GetReactionMessage(); reaction != nil {
 		messageID := reaction.GetKey().GetID()
 		if messageID == "" {
 			return true
@@ -301,7 +487,19 @@ func (m *Manager) applySpecial(evt *events.Message, emit bool) bool {
 		return true
 	}
 
-	if protocol := evt.Message.GetProtocolMessage(); protocol != nil {
+	editedTS := evt.Info.Timestamp.UnixMilli()
+	if evt.Info.Timestamp.IsZero() {
+		editedTS = time.Now().UnixMilli()
+	}
+
+	if protocol := unwrapped.GetProtocolMessage(); protocol != nil {
+		if protocol.GetType() == waE2E.ProtocolMessage_EPHEMERAL_SETTING {
+			if emit && chatJID != "" {
+				exp := protocol.GetEphemeralExpiration()
+				m.emitSystemMessage(chatJID, editedTS, "eph", formatEphemeralNotice(exp > 0, exp))
+			}
+			return true
+		}
 		messageID := protocol.GetKey().GetID()
 		if messageID == "" {
 			return true
@@ -311,14 +509,16 @@ func (m *Manager) applySpecial(evt *events.Message, emit bool) bool {
 			_ = m.db.RevokeMessage(messageID)
 			if emit {
 				m.emitUpdated(chatJID, messageID)
+				m.emitChat(chatJID)
 			}
 			return true
 		case waE2E.ProtocolMessage_MESSAGE_EDIT:
-			_, text, caption, skip := classify(protocol.GetEditedMessage())
+			_, text, caption, skip := classify(unwrapMessage(protocol.GetEditedMessage()))
 			if !skip {
-				_ = m.db.UpdateMessageContent(messageID, text, caption, time.Now().UnixMilli())
+				_ = m.db.UpdateMessageContent(messageID, text, caption, editedTS)
 				if emit {
 					m.emitUpdated(chatJID, messageID)
+					m.emitChat(chatJID)
 				}
 			}
 			return true
@@ -331,11 +531,12 @@ func (m *Manager) applySpecial(evt *events.Message, emit bool) bool {
 		if messageID == "" {
 			return true
 		}
-		_, text, caption, skip := classify(evt.Message)
+		_, text, caption, skip := classify(unwrapped)
 		if !skip {
-			_ = m.db.UpdateMessageContent(messageID, text, caption, time.Now().UnixMilli())
+			_ = m.db.UpdateMessageContent(messageID, text, caption, editedTS)
 			if emit {
 				m.emitUpdated(chatJID, messageID)
+				m.emitChat(chatJID)
 			}
 		}
 		return true
@@ -348,6 +549,7 @@ func (m *Manager) applySpecial(evt *events.Message, emit bool) bool {
 		_ = m.db.RevokeMessage(messageID)
 		if emit {
 			m.emitUpdated(chatJID, messageID)
+			m.emitChat(chatJID)
 		}
 		return true
 	}
@@ -365,6 +567,25 @@ func (m *Manager) ownJID() string {
 	return cs.client.Store.ID.ToNonAD().String()
 }
 
+func (m *Manager) isOwnJID(jid string) bool {
+	if jid == "" {
+		return false
+	}
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	if cs == nil || cs.client == nil {
+		return false
+	}
+	if cs.client.Store.ID != nil && cs.client.Store.ID.ToNonAD().String() == jid {
+		return true
+	}
+	if !cs.client.Store.LID.IsEmpty() && cs.client.Store.LID.ToNonAD().String() == jid {
+		return true
+	}
+	return false
+}
+
 func (m *Manager) handleReceipt(evt *events.Receipt) {
 	var status string
 	switch evt.Type {
@@ -378,7 +599,7 @@ func (m *Manager) handleReceipt(evt *events.Receipt) {
 		return
 	}
 
-	chatJID := normalizeJID(evt.Chat)
+	chatJID := m.canonicalChatJID(evt.Chat)
 	ids := make([]string, 0, len(evt.MessageIDs))
 	for _, id := range evt.MessageIDs {
 		ids = append(ids, string(id))
@@ -399,6 +620,7 @@ func (m *Manager) handleReceipt(evt *events.Receipt) {
 		MessageIDs: ids,
 		Status:     status,
 	})
+	m.emitChat(chatJID)
 }
 
 func (m *Manager) handlePresence(evt *events.Presence) {
@@ -408,7 +630,7 @@ func (m *Manager) handlePresence(evt *events.Presence) {
 	}
 	m.emit(Event{
 		Type:     EventPresence,
-		JID:      normalizeJID(evt.From),
+		JID:      m.canonicalChatJID(evt.From),
 		Online:   !evt.Unavailable,
 		LastSeen: lastSeen,
 	})
@@ -432,11 +654,12 @@ func (m *Manager) handleChatPresence(evt *events.ChatPresence) {
 		SenderJID:  senderJID,
 		SenderName: name,
 		Typing:     evt.State == types.ChatPresenceComposing,
+		Recording:  evt.State == types.ChatPresenceComposing && evt.Media == types.ChatPresenceMediaAudio,
 	})
 }
 
 // handleSessionLost descarta a sessão local e volta para o pareamento.
-// É idempotente: eventos repetidos depois do primeiro não fazem nada.
+// É idempotente e executa Disconnect fora da fila de eventos para evitar deadlock.
 func (m *Manager) handleSessionLost(reason string) {
 	m.mu.Lock()
 	cs := m.cs
@@ -446,6 +669,7 @@ func (m *Manager) handleSessionLost(reason string) {
 	}
 	m.cs = nil
 	m.activeChat = ""
+	m.connecting = false
 	stop := m.qrStop
 	m.qrStop = nil
 	m.qrActive = false
@@ -455,13 +679,16 @@ func (m *Manager) handleSessionLost(reason string) {
 	if stop != nil {
 		stop()
 	}
-	cs.client.Disconnect()
-	if cs.device != nil {
-		_ = cs.device.Delete(context.Background())
-	}
 	m.notify()
 
 	go func() {
+		if cs.handlerID != 0 {
+			cs.client.RemoveEventHandler(cs.handlerID)
+		}
+		cs.client.Disconnect()
+		if cs.device != nil {
+			_ = cs.device.Delete(context.Background())
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := m.buildClient(ctx); err != nil {

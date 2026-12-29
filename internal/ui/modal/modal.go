@@ -168,8 +168,10 @@ func button(text, objectName string) *qt.QPushButton {
 	if objectName != "" {
 		btn.SetObjectName(*qt.NewQAnyStringView3(objectName))
 	}
-	btn.SetMinimumHeight(34)
-	btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
+	btn.SetMinimumHeight(36)
+	cursor := qt.NewQCursor2(qt.PointingHandCursor)
+	btn.SetCursor(cursor)
+	cursor.Delete()
 	return btn
 }
 
@@ -196,13 +198,17 @@ func Ask(parent *qt.QWidget, opts Confirm) bool {
 		tone = toneDanger
 	}
 	dialog, layout := messageShell(parent, opts.Title, opts.Message, tone)
+	defer dialog.DeleteLater()
 
 	cancel := Secondary(opts.Cancel)
-	confirm := Primary(opts.Confirm)
+	var confirm *qt.QPushButton
 	if opts.Danger {
 		confirm = Danger(opts.Confirm)
+		cancel.SetDefault(true)
+	} else {
+		confirm = Primary(opts.Confirm)
+		confirm.SetDefault(true)
 	}
-	confirm.SetDefault(true)
 	cancel.OnClicked(func() { dialog.Reject() })
 	confirm.OnClicked(func() { dialog.Accept() })
 
@@ -234,13 +240,21 @@ func Error(parent *qt.QWidget, title, message string) {
 
 // Prompt pede um texto de uma linha ao usuário.
 func Prompt(parent *qt.QWidget, title, label, value string) (string, bool) {
+	return PromptWithPlaceholder(parent, title, label, value, "Digite aqui…")
+}
+
+// PromptWithPlaceholder pede um texto de uma linha com placeholder específico.
+func PromptWithPlaceholder(parent *qt.QWidget, title, label, value, placeholder string) (string, bool) {
 	shell := NewShell(parent, title, label)
+	defer shell.DeleteLater()
 	shell.SetMinimumWidth(460)
 
 	input := qt.NewQLineEdit2()
 	input.SetText(value)
 	input.SetClearButtonEnabled(true)
-	input.SetPlaceholderText("Digite aqui…")
+	if placeholder != "" {
+		input.SetPlaceholderText(placeholder)
+	}
 	shell.Add(input.QWidget)
 
 	cancel := Secondary("Cancelar")
@@ -248,7 +262,6 @@ func Prompt(parent *qt.QWidget, title, label, value string) (string, bool) {
 	ok.SetDefault(true)
 	cancel.OnClicked(func() { shell.Reject() })
 	ok.OnClicked(func() { shell.Accept() })
-	input.OnReturnPressed(func() { shell.Accept() })
 	shell.Footer(cancel, ok)
 
 	input.SetFocus()
@@ -271,6 +284,7 @@ const (
 
 func notify(parent *qt.QWidget, title, message string, tone dialogTone) {
 	dialog, layout := messageShell(parent, title, message, tone)
+	defer dialog.DeleteLater()
 
 	ok := Primary("Entendi")
 	ok.SetDefault(true)
@@ -293,12 +307,14 @@ func messageShell(parent *qt.QWidget, title, message string, tone dialogTone) (*
 	dialog.SetMinimumWidth(430)
 
 	outer := qt.NewQVBoxLayout2()
-	outer.SetContentsMargins(24, 22, 24, 20)
-	outer.SetSpacing(16)
+	outer.SetContentsMargins(22, 20, 22, 18)
+	outer.SetSpacing(14)
 
 	symbol, color := "i", t.Accent
 	switch tone {
-	case toneWarn, toneDanger:
+	case toneWarn:
+		symbol, color = "!", t.Warning()
+	case toneDanger:
 		symbol, color = "!", t.Danger
 	case toneQuestion:
 		symbol = "?"
@@ -316,7 +332,7 @@ func messageShell(parent *qt.QWidget, title, message string, tone dialogTone) (*
 	text.SetSpacing(6)
 
 	heading := qt.NewQLabel3(title)
-	heading.SetStyleSheet("font-size:16px;font-weight:700;")
+	heading.SetObjectName(*qt.NewQAnyStringView3("modalHeading"))
 	heading.SetWordWrap(true)
 	text.AddWidget(heading.QWidget)
 	text.AddWidget(Message(message).QWidget)
@@ -326,6 +342,7 @@ func messageShell(parent *qt.QWidget, title, message string, tone dialogTone) (*
 	row.AddWidget3(emblem.QWidget, 0, qt.AlignTop)
 	row.AddLayout2(text.QLayout, 1)
 	outer.AddLayout(row.QLayout)
+	outer.AddWidget(Divider().QWidget)
 
 	dialog.SetLayout(outer.QLayout)
 	return dialog, outer

@@ -33,43 +33,69 @@ func (m *Manager) EnsureMedia(messageID string) {
 	if m.mediaSem == nil {
 		return
 	}
+	m.mediaMu.Lock()
+	_, busy := m.inflightMedia[messageID]
+	m.mediaMu.Unlock()
+	if busy {
+		return
+	}
 
 	go func() {
-		m.mediaSem <- struct{}{}
-		defer func() { <-m.mediaSem }()
-
 		for attempt := 0; attempt < 3; attempt++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			if attempt > 0 {
+				select {
+				case <-m.rootDone():
+					return
+				case <-time.After(time.Duration(attempt) * 3 * time.Second):
+				}
+			}
+
+			select {
+			case m.mediaSem <- struct{}{}:
+			case <-m.rootDone():
+				return
+			}
+			baseCtx := m.root
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
 			_, err := m.DownloadMedia(ctx, messageID)
 			cancel()
+			<-m.mediaSem
+
 			if err == nil || shouldRetryMedia(err) {
 				return
 			}
-			time.Sleep(time.Duration(attempt+1) * 3 * time.Second)
 		}
 	}()
 }
 
 // DownloadMedia baixa e salva a mídia de uma mensagem.
-func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (store.Media, error) {
+func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (resMedia store.Media, resErr error) {
 	m.mediaMu.Lock()
-	if ch, busy := m.inflightMedia[messageID]; busy {
+	if m.inflightMedia == nil {
+		m.inflightMedia = map[string]*mediaInflight{}
+	}
+	if entry, busy := m.inflightMedia[messageID]; busy {
 		m.mediaMu.Unlock()
 		select {
-		case <-ch:
-			return m.db.GetMedia(messageID)
+		case <-entry.done:
+			return entry.media, entry.err
 		case <-ctx.Done():
 			return store.Media{}, ctx.Err()
 		}
 	}
-	ch := make(chan struct{})
-	m.inflightMedia[messageID] = ch
+	entry := &mediaInflight{done: make(chan struct{})}
+	m.inflightMedia[messageID] = entry
 	m.mediaMu.Unlock()
 
 	defer func() {
+		entry.media = resMedia
+		entry.err = resErr
 		m.mediaMu.Lock()
 		delete(m.inflightMedia, messageID)
-		close(ch)
+		close(entry.done)
 		m.mediaMu.Unlock()
 	}()
 
@@ -88,7 +114,7 @@ func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (store.Me
 	}
 	if media.DirectPath == "" {
 		if len(media.MediaKey) > 0 {
-			m.requestMediaRetry(messageID)
+			go m.requestMediaRetry(messageID)
 		}
 		return store.Media{}, errors.New("mídia sem caminho de download")
 	}
@@ -107,7 +133,7 @@ func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (store.Me
 	if err != nil {
 		m.log.Warnf("baixar mídia %s: %v", messageID, err)
 		if shouldRetryMedia(err) {
-			m.requestMediaRetry(messageID)
+			go m.requestMediaRetry(messageID)
 			m.emit(Event{Type: EventMedia, Media: media, Error: "Mídia expirada; pedindo ao celular…"})
 			return store.Media{}, fmt.Errorf("mídia expirada: %w", err)
 		}
@@ -116,18 +142,17 @@ func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (store.Me
 	}
 
 	path := m.mediaFilePath(messageID, extForMedia(media))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return store.Media{}, err
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
 		return store.Media{}, err
 	}
 
 	thumbPath := media.ThumbPath
-	if thumbPath == "" && media.MediaType == string(whatsmeow.MediaVideo) {
-		candidate := m.thumbPath(messageID, "jpg")
-		if err := makeThumb(path, candidate); err == nil {
-			thumbPath = candidate
+	if media.MediaType == string(whatsmeow.MediaVideo) {
+		candidate := m.thumbPath(messageID+"_hd", "jpg")
+		if err := os.MkdirAll(filepath.Dir(candidate), 0o700); err == nil {
+			if err := makeThumb(path, candidate); err == nil {
+				thumbPath = candidate
+			}
 		}
 	}
 
@@ -140,6 +165,58 @@ func (m *Manager) DownloadMedia(ctx context.Context, messageID string) (store.Me
 	media.Downloaded = true
 	m.emit(Event{Type: EventMedia, Media: media})
 	return media, nil
+}
+
+// EnsureVideoThumb gera em segundo plano uma miniatura nítida (HD) a partir do vídeo
+// já baixado quando a miniatura atual ainda é a versão minúscula/em branco do WhatsApp.
+func (m *Manager) EnsureVideoThumb(messageID string) {
+	if m == nil || m.cfg == nil || messageID == "" {
+		return
+	}
+	media, err := m.db.GetMedia(messageID)
+	if err != nil || !media.Downloaded || media.Path == "" || media.MediaType != string(whatsmeow.MediaVideo) {
+		return
+	}
+	if strings.HasSuffix(media.ThumbPath, "_hd.jpg") {
+		if _, err := os.Stat(media.ThumbPath); err == nil {
+			return
+		}
+	}
+	if _, err := os.Stat(media.Path); err != nil {
+		return
+	}
+
+	m.mediaMu.Lock()
+	if m.videoThumbInflight == nil {
+		m.videoThumbInflight = map[string]bool{}
+	}
+	if m.videoThumbInflight[messageID] {
+		m.mediaMu.Unlock()
+		return
+	}
+	m.videoThumbInflight[messageID] = true
+	m.mediaMu.Unlock()
+
+	go func() {
+		defer func() {
+			m.mediaMu.Lock()
+			delete(m.videoThumbInflight, messageID)
+			m.mediaMu.Unlock()
+		}()
+
+		candidate := m.thumbPath(messageID+"_hd", "jpg")
+		if err := os.MkdirAll(filepath.Dir(candidate), 0o700); err != nil {
+			return
+		}
+		if err := makeThumb(media.Path, candidate); err != nil {
+			return
+		}
+		if err := m.db.SetMediaDownloaded(messageID, media.Path, candidate); err != nil {
+			return
+		}
+		media.ThumbPath = candidate
+		m.emit(Event{Type: EventMedia, Media: media})
+	}()
 }
 
 func (m *Manager) persistMedia(messageID string, msg *waE2E.Message) {
@@ -158,57 +235,37 @@ func (m *Manager) prepareMedia(messageID string, msg *waE2E.Message) (store.Medi
 	}
 	media.MessageID = messageID
 
-	if len(media.Thumb) > 0 {
+	if len(media.Thumb) > 0 && m.cfg != nil {
 		ext := "jpg"
 		if bytes.HasPrefix(media.Thumb, []byte("\x89PNG")) {
 			ext = "png"
 		}
 		path := m.thumbPath(messageID, ext)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-			if err := os.WriteFile(path, media.Thumb, 0o600); err == nil {
-				media.ThumbPath = path
-			}
+		if err := writeFileAtomic(path, media.Thumb, 0o600); err == nil {
+			media.ThumbPath = path
 		}
 	}
 	return media, true
 }
 
 func mediaFromProto(msg *waE2E.Message) (store.Media, bool) {
+	msg = unwrapMessage(msg)
 	if msg == nil {
 		return store.Media{}, false
 	}
 
 	switch {
 	case msg.GetImageMessage() != nil:
-		im := msg.GetImageMessage()
-		return store.Media{
-			Mime:          im.GetMimetype(),
-			Size:          int64(im.GetFileLength()),
-			Width:         int(im.GetWidth()),
-			Height:        int(im.GetHeight()),
-			MediaKey:      im.GetMediaKey(),
-			DirectPath:    im.GetDirectPath(),
-			FileSHA256:    im.GetFileSHA256(),
-			FileEncSHA256: im.GetFileEncSHA256(),
-			MediaType:     string(whatsmeow.MediaImage),
-			Thumb:         im.GetJPEGThumbnail(),
-		}, true
+		return imageMediaFromProto(msg.GetImageMessage()), true
+
+	case msg.GetInstantImageMessage() != nil:
+		return imageMediaFromProto(msg.GetInstantImageMessage()), true
 
 	case msg.GetVideoMessage() != nil:
-		vm := msg.GetVideoMessage()
-		return store.Media{
-			Mime:          vm.GetMimetype(),
-			Size:          int64(vm.GetFileLength()),
-			Width:         int(vm.GetWidth()),
-			Height:        int(vm.GetHeight()),
-			DurationMs:    int64(vm.GetSeconds()) * 1000,
-			MediaKey:      vm.GetMediaKey(),
-			DirectPath:    vm.GetDirectPath(),
-			FileSHA256:    vm.GetFileSHA256(),
-			FileEncSHA256: vm.GetFileEncSHA256(),
-			MediaType:     string(whatsmeow.MediaVideo),
-			Thumb:         vm.GetJPEGThumbnail(),
-		}, true
+		return videoMediaFromProto(msg.GetVideoMessage()), true
+
+	case msg.GetPtvMessage() != nil:
+		return videoMediaFromProto(msg.GetPtvMessage()), true
 
 	case msg.GetAudioMessage() != nil:
 		am := msg.GetAudioMessage()
@@ -258,8 +315,43 @@ func mediaFromProto(msg *waE2E.Message) (store.Media, bool) {
 	return store.Media{}, false
 }
 
+func imageMediaFromProto(im *waE2E.ImageMessage) store.Media {
+	return store.Media{
+		Mime:          im.GetMimetype(),
+		Size:          int64(im.GetFileLength()),
+		Width:         int(im.GetWidth()),
+		Height:        int(im.GetHeight()),
+		MediaKey:      im.GetMediaKey(),
+		DirectPath:    im.GetDirectPath(),
+		FileSHA256:    im.GetFileSHA256(),
+		FileEncSHA256: im.GetFileEncSHA256(),
+		MediaType:     string(whatsmeow.MediaImage),
+		Thumb:         im.GetJPEGThumbnail(),
+	}
+}
+
+func videoMediaFromProto(vm *waE2E.VideoMessage) store.Media {
+	return store.Media{
+		Mime:          vm.GetMimetype(),
+		Size:          int64(vm.GetFileLength()),
+		Width:         int(vm.GetWidth()),
+		Height:        int(vm.GetHeight()),
+		DurationMs:    int64(vm.GetSeconds()) * 1000,
+		MediaKey:      vm.GetMediaKey(),
+		DirectPath:    vm.GetDirectPath(),
+		FileSHA256:    vm.GetFileSHA256(),
+		FileEncSHA256: vm.GetFileEncSHA256(),
+		MediaType:     string(whatsmeow.MediaVideo),
+		Thumb:         vm.GetJPEGThumbnail(),
+	}
+}
+
 func (m *Manager) mediaFilePath(messageID, ext string) string {
 	return filepath.Join(m.cfg.MediaDir, "files", safeID(messageID)+"."+ext)
+}
+
+func (m *Manager) linkThumbPath(messageID string) string {
+	return filepath.Join(m.cfg.MediaDir, "links", safeID(messageID)+".jpg")
 }
 
 func (m *Manager) thumbPath(messageID, ext string) string {
@@ -268,7 +360,8 @@ func (m *Manager) thumbPath(messageID, ext string) string {
 
 func extForMedia(media store.Media) string {
 	if media.FileName != "" {
-		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(media.FileName)), ".")
+		raw := strings.TrimPrefix(strings.ToLower(filepath.Ext(media.FileName)), ".")
+		ext := sanitizeExt(raw)
 		if ext != "" {
 			return ext
 		}
@@ -301,6 +394,18 @@ func extForMedia(media store.Media) string {
 	}
 }
 
+func sanitizeExt(raw string) string {
+	if raw == "" || len(raw) > 10 {
+		return ""
+	}
+	for _, r := range raw {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
+			return ""
+		}
+	}
+	return raw
+}
+
 func safeID(id string) string {
 	var b strings.Builder
 	b.Grow(len(id))
@@ -322,11 +427,22 @@ func makeThumb(input, output string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	// Usa o filtro thumbnail para evitar o frame 0 em branco/preto (fade-in) e gera prévia nítida.
 	cmd := exec.CommandContext(
-		ctx, "ffmpeg", "-y", "-ss", "0", "-i", input,
-		"-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", output,
+		ctx, "ffmpeg", "-y", "-i", input,
+		"-vf", "thumbnail=36,scale='min(640,iw)':-2", "-frames:v", "1", "-q:v", "3", output,
 	)
-	out, err := cmd.CombinedOutput()
+	if _, err := cmd.CombinedOutput(); err == nil {
+		if info, statErr := os.Stat(output); statErr == nil && info.Size() > 0 {
+			return nil
+		}
+	}
+
+	fallback := exec.CommandContext(
+		ctx, "ffmpeg", "-y", "-ss", "0", "-i", input,
+		"-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "3", output,
+	)
+	out, err := fallback.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ffmpeg: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

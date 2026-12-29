@@ -1,33 +1,61 @@
-// Package avatars desenha fotos de perfil arredondadas.
+// Package avatars desenha fotos de perfil arredondadas e miniaturas com cache LRU.
 package avatars
 
 import (
+	"container/list"
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 )
 
+type cacheEntry struct {
+	key    string
+	pixmap *qt.QPixmap
+	bytes  int64
+}
+
+type statEntry struct {
+	mtime int64
+	at    time.Time
+}
+
 var (
 	cacheMu    sync.Mutex
-	cache      = map[string]*qt.QPixmap{}
+	cacheMap   = map[string]*list.Element{}
+	cacheLRU   = list.New()
 	cacheBytes int64
-	cacheOrder []string
+	statCache  = map[string]statEntry{}
 )
 
-// Limite de memória do cache de miniaturas (avatares usam pouco; fotos/figurinhas
-// podem ocupar centenas de KB cada).
-const cacheBudget = 24 << 20
+// Limite de memória do cache de miniaturas (8 MiB — cobre centenas de avatares + prévias ativas).
+const cacheBudget = 8 << 20
 
 func cacheKey(path string, suffix string) string {
-	key := path + "|" + suffix
-	if info, err := os.Stat(path); err == nil {
-		key = fmt.Sprintf("%s|%s|%d", path, suffix, info.ModTime().UnixNano())
+	now := time.Now()
+	cacheMu.Lock()
+	if st, ok := statCache[path]; ok && now.Sub(st.at) < 2*time.Second {
+		cacheMu.Unlock()
+		return fmt.Sprintf("%s|%s|%d", path, suffix, st.mtime)
 	}
-	return key
+	cacheMu.Unlock()
+
+	var mtime int64
+	if info, err := os.Stat(path); err == nil {
+		mtime = info.ModTime().UnixNano()
+	}
+	cacheMu.Lock()
+	if len(statCache) > 2000 {
+		clear(statCache)
+	}
+	statCache[path] = statEntry{mtime: mtime, at: now}
+	cacheMu.Unlock()
+	return fmt.Sprintf("%s|%s|%d", path, suffix, mtime)
 }
 
 func pixmapBytes(pixmap *qt.QPixmap) int64 {
@@ -37,57 +65,87 @@ func pixmapBytes(pixmap *qt.QPixmap) int64 {
 	return int64(pixmap.Width()) * int64(pixmap.Height()) * 4
 }
 
-// storeCache guarda uma miniatura respeitando o orçamento de memória.
+func getCache(key string) *qt.QPixmap {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if elem, ok := cacheMap[key]; ok {
+		cacheLRU.MoveToBack(elem)
+		return elem.Value.(*cacheEntry).pixmap
+	}
+	return nil
+}
+
+func freePixmap(p *qt.QPixmap) {
+	if p == nil {
+		return
+	}
+	runtime.SetFinalizer(p, nil)
+	p.Delete()
+}
+
+// storeCache guarda uma miniatura respeitando o orçamento de memória (evicção LRU com Delete).
 func storeCache(key string, pixmap *qt.QPixmap) {
 	size := pixmapBytes(pixmap)
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
-	if existing, ok := cache[key]; ok {
-		cacheBytes -= pixmapBytes(existing)
-	} else {
-		cacheOrder = append(cacheOrder, key)
-	}
-	cache[key] = pixmap
-	cacheBytes += size
-
-	for cacheBytes > cacheBudget && len(cacheOrder) > 0 {
-		oldest := cacheOrder[0]
-		cacheOrder = cacheOrder[1:]
-		if evicted, ok := cache[oldest]; ok {
-			cacheBytes -= pixmapBytes(evicted)
-			delete(cache, oldest)
+	if elem, ok := cacheMap[key]; ok {
+		entry := elem.Value.(*cacheEntry)
+		cacheBytes -= entry.bytes
+		if entry.pixmap != nil && entry.pixmap != pixmap {
+			freePixmap(entry.pixmap)
 		}
+		entry.pixmap = pixmap
+		entry.bytes = size
+		cacheBytes += size
+		cacheLRU.MoveToBack(elem)
+	} else {
+		elem := cacheLRU.PushBack(&cacheEntry{key: key, pixmap: pixmap, bytes: size})
+		cacheMap[key] = elem
+		cacheBytes += size
+	}
+
+	for cacheBytes > cacheBudget && cacheLRU.Len() > 1 {
+		oldest := cacheLRU.Front()
+		entry := oldest.Value.(*cacheEntry)
+		if entry.key == key {
+			break
+		}
+		cacheLRU.Remove(oldest)
+		delete(cacheMap, entry.key)
+		cacheBytes -= entry.bytes
+		freePixmap(entry.pixmap)
 	}
 }
 
 // Trim libera todo o cache de miniaturas (usado em desconexão).
 func Trim() {
 	cacheMu.Lock()
-	cache = map[string]*qt.QPixmap{}
+	defer cacheMu.Unlock()
+	for elem := cacheLRU.Front(); elem != nil; elem = elem.Next() {
+		freePixmap(elem.Value.(*cacheEntry).pixmap)
+	}
+	cacheLRU.Init()
+	clear(cacheMap)
+	clear(statCache)
 	cacheBytes = 0
-	cacheOrder = nil
-	cacheMu.Unlock()
 }
 
 // TrimPreviews descarta apenas as prévias de mídia (mantém avatares).
 func TrimPreviews() {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
-	kept := make([]string, 0, len(cacheOrder))
-	for _, key := range cacheOrder {
-		pixmap, ok := cache[key]
-		if !ok {
-			continue
+	for elem := cacheLRU.Front(); elem != nil; {
+		next := elem.Next()
+		entry := elem.Value.(*cacheEntry)
+		if !strings.Contains(entry.key, "|round|") {
+			cacheLRU.Remove(elem)
+			delete(cacheMap, entry.key)
+			cacheBytes -= entry.bytes
+			freePixmap(entry.pixmap)
 		}
-		if strings.Contains(key, "|round|") {
-			kept = append(kept, key)
-			continue
-		}
-		cacheBytes -= pixmapBytes(pixmap)
-		delete(cache, key)
+		elem = next
 	}
-	cacheOrder = kept
 }
 
 // Scaled carrega e reduz uma imagem para caber em maxW×maxH, decodificando já no
@@ -97,89 +155,81 @@ func Scaled(path string, maxW, maxH int) *qt.QPixmap {
 		return nil
 	}
 	key := cacheKey(path, fmt.Sprintf("scale|%d|%d", maxW, maxH))
-	cacheMu.Lock()
-	if cached, ok := cache[key]; ok {
-		cacheMu.Unlock()
+	if cached := getCache(key); cached != nil {
 		return cached
 	}
-	cacheMu.Unlock()
 
-	pixmap := loadScaled(path, maxW, maxH)
+	pixmap := loadScaled(path, maxW, maxH, false)
 	if pixmap == nil {
 		return nil
 	}
-
 	storeCache(key, pixmap)
 	return pixmap
 }
 
-func loadScaled(path string, maxW, maxH int) *qt.QPixmap {
+func loadScaled(path string, maxW, maxH int, cover bool) *qt.QPixmap {
 	reader := qt.NewQImageReader3(path)
+	defer reader.Delete()
+	reader.SetAutoTransform(true)
 	if reader.CanRead() {
-		if size := reader.Size(); size != nil && size.Width() > 0 && size.Height() > 0 {
+		if size := reader.Size(); size != nil {
 			width, height := size.Width(), size.Height()
-			scale := 1.0
-			if width > maxW {
-				scale = float64(maxW) / float64(width)
-			}
-			if s := float64(maxH) / float64(height); s < scale {
-				scale = s
-			}
-			if scale < 1 {
-				reader.SetScaledSize(qt.NewQSize2(
-					int(float64(width)*scale), int(float64(height)*scale),
-				))
+			if width > 0 && height > 0 {
+				var scale float64
+				if cover {
+					scale = math.Max(float64(maxW)/float64(width), float64(maxH)/float64(height))
+				} else {
+					scale = math.Min(float64(maxW)/float64(width), float64(maxH)/float64(height))
+				}
+				if scale < 1 {
+					tw := max(1, int(math.Round(float64(width)*scale)))
+					th := max(1, int(math.Round(float64(height)*scale)))
+					qsz := qt.NewQSize2(tw, th)
+					reader.SetScaledSize(qsz)
+					qsz.Delete()
+				}
 			}
 		}
 		if pixmap := qt.QPixmap_FromImageReader(reader); pixmap != nil && !pixmap.IsNull() {
 			return pixmap
+		} else if pixmap != nil {
+			freePixmap(pixmap)
 		}
 	}
 
 	pixmap := qt.NewQPixmap4(path)
 	if pixmap.IsNull() {
+		pixmap.Delete()
 		return nil
 	}
 	return pixmap
 }
 
-// Size devolve as dimensões da imagem sem decodificá-la.
+// Size devolve as dimensões da imagem (já respeitando orientação EXIF) sem decodificá-la.
 func Size(path string) (int, int) {
 	reader := qt.NewQImageReader3(path)
+	defer reader.Delete()
+	reader.SetAutoTransform(true)
 	if !reader.CanRead() {
 		return 0, 0
 	}
-	if size := reader.Size(); size != nil && size.Width() > 0 && size.Height() > 0 {
-		return size.Width(), size.Height()
+	size := reader.Size()
+	if size == nil {
+		return 0, 0
+	}
+	w, h := size.Width(), size.Height()
+	if w > 0 && h > 0 {
+		return w, h
 	}
 	return 0, 0
 }
 
 // LoadCapped carrega uma imagem reduzida até maxW×maxH sem guardar no cache.
 func LoadCapped(path string, maxW, maxH int) *qt.QPixmap {
-	if path == "" {
+	if path == "" || maxW <= 0 || maxH <= 0 {
 		return nil
 	}
-	reader := qt.NewQImageReader3(path)
-	if reader.CanRead() {
-		if size := reader.Size(); size != nil && size.Width() > 0 && size.Height() > 0 {
-			width, height := size.Width(), size.Height()
-			if width > maxW || height > maxH {
-				scale := math.Min(float64(maxW)/float64(width), float64(maxH)/float64(height))
-				reader.SetScaledSize(qt.NewQSize2(
-					int(float64(width)*scale), int(float64(height)*scale),
-				))
-			}
-		}
-		if pixmap := qt.QPixmap_FromImageReader(reader); pixmap != nil && !pixmap.IsNull() {
-			return pixmap
-		}
-	}
-	pixmap := qt.NewQPixmap4(path)
-	if pixmap.IsNull() {
-		return nil
-	}
-	return pixmap
+	return loadScaled(path, maxW, maxH, false)
 }
 
 // Rounded carrega e recorta a foto em um círculo de tamanho size.
@@ -189,24 +239,25 @@ func Rounded(path string, size int) *qt.QPixmap {
 	}
 
 	key := cacheKey(path, fmt.Sprintf("round|%d", size))
-	cacheMu.Lock()
-	if cached, ok := cache[key]; ok {
-		cacheMu.Unlock()
+	if cached := getCache(key); cached != nil {
 		return cached
 	}
-	cacheMu.Unlock()
 
-	source := loadScaled(path, size, size)
+	source := loadScaled(path, size, size, true)
 	if source == nil {
 		return nil
 	}
-
 	scaled := source.Scaled3(size, size, qt.KeepAspectRatioByExpanding, qt.SmoothTransformation)
+	freePixmap(source)
+	defer freePixmap(scaled)
+
 	offsetX := (scaled.Width() - size) / 2
 	offsetY := (scaled.Height() - size) / 2
 
 	out := qt.NewQPixmap2(size, size)
-	out.FillWithFillColor(qt.NewQColor6("transparent"))
+	transparent := qt.NewQColor6("transparent")
+	out.FillWithFillColor(transparent)
+	transparent.Delete()
 
 	painter := qt.NewQPainter2(out.QPaintDevice)
 	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
@@ -217,6 +268,8 @@ func Rounded(path string, size int) *qt.QPixmap {
 	painter.SetClipPath(clip)
 	painter.DrawPixmap9(-offsetX, -offsetY, scaled)
 	painter.End()
+	clip.Delete()
+	painter.Delete()
 
 	storeCache(key, out)
 	return out

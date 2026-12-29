@@ -19,6 +19,12 @@ func (d *DB) SaveCall(c Call) error {
 	if c.StartedAt == 0 {
 		c.StartedAt = time.Now().UnixMilli()
 	}
+	if c.Direction != "in" && c.Direction != "out" {
+		c.Direction = "in"
+	}
+	if c.Media != "audio" && c.Media != "video" {
+		c.Media = "audio"
+	}
 	_, err := d.sql.Exec(`
 		INSERT INTO calls (id, peer_jid, direction, media, status, started_at, ended_at, duration_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)

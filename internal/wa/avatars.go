@@ -10,13 +10,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/davitostes/zapgo/internal/store"
 	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/types"
 )
 
 // EnsureAvatar baixa a foto de perfil da conversa se ainda não houver cache.
 func (m *Manager) EnsureAvatar(chatJID string) {
-	if chatJID == "" {
+	if chatJID == "" || m.cfg == nil {
+		return
+	}
+
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	if cs == nil || !cs.client.IsConnected() {
 		return
 	}
 
@@ -35,24 +43,32 @@ func (m *Manager) EnsureAvatar(chatJID string) {
 
 	now := time.Now()
 	m.avatarMu.Lock()
-	if m.avatarInflight[chatJID] || now.Sub(m.avatarTried[chatJID]) < 3*time.Minute {
-		m.avatarMu.Unlock()
-		return
-	}
 	if m.avatarInflight == nil {
 		m.avatarInflight = map[string]bool{}
 	}
 	if m.avatarTried == nil {
 		m.avatarTried = map[string]time.Time{}
 	}
+	if m.avatarInflight[chatJID] || now.Sub(m.avatarTried[chatJID]) < 3*time.Minute {
+		m.avatarMu.Unlock()
+		return
+	}
+	pruneTimeMap(m.avatarTried, 1000, 10*time.Minute, now)
 	m.avatarInflight[chatJID] = true
 	m.avatarTried[chatJID] = now
 	m.avatarMu.Unlock()
 
 	go func() {
 		if m.avatarSem != nil {
-			m.avatarSem <- struct{}{}
-			defer func() { <-m.avatarSem }()
+			select {
+			case m.avatarSem <- struct{}{}:
+				defer func() { <-m.avatarSem }()
+			case <-m.rootDone():
+				m.avatarMu.Lock()
+				delete(m.avatarInflight, chatJID)
+				m.avatarMu.Unlock()
+				return
+			}
 		}
 		defer func() {
 			m.avatarMu.Lock()
@@ -60,11 +76,29 @@ func (m *Manager) EnsureAvatar(chatJID string) {
 			m.avatarMu.Unlock()
 		}()
 
-		m.fetchAvatar(chatJID, existingID)
+		baseCtx := m.root
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		m.fetchAvatar(baseCtx, chatJID, existingID)
 	}()
 }
 
-func (m *Manager) fetchAvatar(chatJID, existingID string) string {
+func pruneTimeMap(m map[string]time.Time, limit int, maxAge time.Duration, now time.Time) {
+	if len(m) < limit {
+		return
+	}
+	for k, ts := range m {
+		if now.Sub(ts) >= maxAge {
+			delete(m, k)
+		}
+	}
+}
+
+func (m *Manager) fetchAvatar(parentCtx context.Context, chatJID, existingID string) string {
+	if m.cfg == nil {
+		return ""
+	}
 	m.mu.RLock()
 	cs := m.cs
 	m.mu.RUnlock()
@@ -77,7 +111,7 @@ func (m *Manager) fetchAvatar(chatJID, existingID string) string {
 		return ""
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 
 	info, err := cs.client.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{
@@ -106,12 +140,8 @@ func (m *Manager) fetchAvatar(chatJID, existingID string) string {
 		return ""
 	}
 
-	dir := filepath.Join(m.cfg.MediaDir, "avatars")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ""
-	}
-	path := filepath.Join(dir, safeID(chatJID)+".jpg")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	path := filepath.Join(m.cfg.MediaDir, "avatars", safeID(chatJID)+".jpg")
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
 		return ""
 	}
 
@@ -132,6 +162,9 @@ func (m *Manager) CachedAvatarPath(jid string) string {
 			return chat.AvatarPath
 		}
 	}
+	if m.cfg == nil {
+		return ""
+	}
 	path := filepath.Join(m.cfg.MediaDir, "avatars", safeID(jid)+".jpg")
 	if _, err := os.Stat(path); err == nil {
 		return path
@@ -143,6 +176,11 @@ func (m *Manager) CachedAvatarPath(jid string) string {
 // Devolve apenas as que ficaram disponíveis em cache.
 func (m *Manager) FetchParticipantAvatars(ctx context.Context, jids []string) map[string]string {
 	result := map[string]string{}
+	m.mu.RLock()
+	cs := m.cs
+	m.mu.RUnlock()
+	connected := cs != nil && cs.client.IsConnected()
+
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -157,28 +195,42 @@ func (m *Manager) FetchParticipantAvatars(ctx context.Context, jids []string) ma
 			mu.Unlock()
 			continue
 		}
+		if !connected {
+			continue
+		}
 
+		now := time.Now()
 		m.avatarMu.Lock()
+		if m.avatarInflight == nil {
+			m.avatarInflight = map[string]bool{}
+		}
 		if m.avatarTried == nil {
 			m.avatarTried = map[string]time.Time{}
 		}
-		if time.Since(m.avatarTried[jid]) < 5*time.Minute {
+		if m.avatarInflight[jid] || now.Sub(m.avatarTried[jid]) < 5*time.Minute {
 			m.avatarMu.Unlock()
 			continue
 		}
-		m.avatarTried[jid] = time.Now()
+		pruneTimeMap(m.avatarTried, 1000, 10*time.Minute, now)
+		m.avatarInflight[jid] = true
+		m.avatarTried[jid] = now
 		m.avatarMu.Unlock()
 
 		wg.Add(1)
 		go func(jid string) {
 			defer wg.Done()
+			defer func() {
+				m.avatarMu.Lock()
+				delete(m.avatarInflight, jid)
+				m.avatarMu.Unlock()
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
 				return
 			}
-			if path := m.fetchAvatar(jid, ""); path != "" {
+			if path := m.fetchAvatar(ctx, jid, ""); path != "" {
 				mu.Lock()
 				result[jid] = path
 				mu.Unlock()
@@ -235,12 +287,11 @@ func (m *Manager) refreshDirectory() {
 				continue
 			}
 			lid, phone := m.contactAliases(ctx, jid)
-			_ = m.db.UpsertContactAliases(jidStr, lid, phone, contact.PushName, contact.FullName, contact.BusinessName)
+			pushName := sanitizeName(contact.PushName)
+			fullName := sanitizeName(contact.FullName)
+			_ = m.db.UpsertContactAliases(jidStr, lid, phone, pushName, fullName, contact.BusinessName)
 
-			name := sanitizeName(contact.FullName)
-			if name == "" {
-				name = sanitizeName(contact.PushName)
-			}
+			name := store.FormatContactDisplayName(fullName, pushName, contact.BusinessName)
 			if name == "" {
 				continue
 			}
@@ -290,15 +341,18 @@ func (m *Manager) refreshDirectory() {
 				}
 				lid := normalizeJID(participant.LID)
 				phone := normalizeJID(participant.PhoneNumber)
-				name := sanitizeName(participant.DisplayName)
-				if name == "" {
-					if info, err := cs.client.Store.Contacts.GetContact(ctx, participant.JID); err == nil && info.Found {
-						name = sanitizeName(info.FullName)
-						if name == "" {
-							name = sanitizeName(info.PushName)
+				pushName := sanitizeName(participant.DisplayName)
+				fullName := ""
+				for _, cand := range []types.JID{participant.PhoneNumber, participant.JID, participant.LID} {
+					if cand.IsEmpty() {
+						continue
+					}
+					if info, err := cs.client.Store.Contacts.GetContact(ctx, cand); err == nil && info.Found {
+						if full := sanitizeName(info.FullName); full != "" && fullName == "" {
+							fullName = full
 						}
-						if phone == "" && participant.PhoneNumber.Server != "" {
-							phone = normalizeJID(participant.PhoneNumber)
+						if push := sanitizeName(info.PushName); push != "" {
+							pushName = push
 						}
 					}
 				}
@@ -308,11 +362,14 @@ func (m *Manager) refreshDirectory() {
 				if phone == "" && participant.JID.Server == types.DefaultUserServer {
 					phone = participantJID
 				}
-				_ = m.db.UpsertContactAliases(participantJID, lid, phone, "", name, "")
+				if pushName != "" || fullName != "" || lid != "" || phone != "" {
+					_ = m.db.UpsertContactAliases(participantJID, lid, phone, pushName, fullName, "")
+				}
 			}
 		}
 	}
 
+	m.invalidateContactCache()
 	m.RefreshAvatars()
 	m.mergeDuplicateChats()
 	m.emit(Event{Type: EventRefresh})
@@ -355,46 +412,65 @@ func (m *Manager) applyContactNameAliases(jidStr, lid, phone, fullName, pushName
 	pushName = sanitizeName(pushName)
 	if fullName != "" || pushName != "" || lid != "" || phone != "" {
 		_ = m.db.UpsertContactAliases(jidStr, lid, phone, pushName, fullName, "")
+		m.invalidateContactCache()
+	}
+
+	targetJID := jidStr
+	if phone != "" && strings.HasSuffix(jidStr, "@lid") {
+		if has, err := m.db.HasChat(phone); err == nil && has {
+			targetJID = phone
+		}
 	}
 
 	preferred := fullName
 	if preferred == "" {
-		preferred = pushName
+		// Não sobrescreve nome salvo no contato quando chegou apenas pushName.
+		if existing, err := m.db.ContactDisplayName(targetJID); err == nil && existing != "" {
+			preferred = sanitizeName(existing)
+		} else {
+			preferred = store.FormatUnsavedName(pushName)
+		}
 	}
 	if preferred == "" {
 		return
 	}
 
-	chat, err := m.db.GetChat(jidStr)
+	chat, err := m.db.GetChat(targetJID)
 	if err != nil || chat.Kind == "group" {
 		return
 	}
 	if chat.Name == preferred {
 		return
 	}
-	_ = m.db.SetChatName(jidStr, preferred)
-	m.emitChat(jidStr)
+	_ = m.db.SetChatName(targetJID, preferred)
+	m.emitChat(targetJID)
 }
 
-func looksLikeNumber(name string) bool {
-	if name == "" {
-		return true
-	}
-	for _, r := range name {
-		if r < '0' || r > '9' {
-			return strings.TrimSpace(name) == ""
-		}
-	}
-	return true
-}
-
-// SenderDisplayName devolve o nome salvo ou push name conhecido para um JID.
+// SenderDisplayName devolve o nome salvo ou push name conhecido para um JID (com cache em memória).
 func (m *Manager) SenderDisplayName(jid string) string {
 	if jid == "" || m.db == nil {
 		return ""
 	}
+	now := time.Now()
+	m.contactCacheMu.RLock()
+	if entry, ok := m.contactNameCache[jid]; ok && now.Sub(entry.at) < contactCacheTTL {
+		m.contactCacheMu.RUnlock()
+		return entry.name
+	}
+	m.contactCacheMu.RUnlock()
+
 	name, _ := m.db.ContactDisplayName(jid)
-	return sanitizeName(name)
+	clean := sanitizeName(name)
+
+	m.contactCacheMu.Lock()
+	if m.contactNameCache == nil {
+		m.contactNameCache = map[string]cachedContactName{}
+	} else if len(m.contactNameCache) > 2000 {
+		clear(m.contactNameCache)
+	}
+	m.contactNameCache[jid] = cachedContactName{name: clean, at: now}
+	m.contactCacheMu.Unlock()
+	return clean
 }
 
 // refreshGroupMembers atualiza nomes/aliases dos participantes de um grupo.
@@ -424,7 +500,8 @@ func (m *Manager) refreshGroupMembers(ctx context.Context, groupJID types.JID) {
 			continue
 		}
 
-		name := ""
+		fullName := ""
+		pushName := ""
 		for _, candidate := range []types.JID{participant.JID, participant.LID, participant.PhoneNumber} {
 			if candidate.IsEmpty() {
 				continue
@@ -433,16 +510,15 @@ func (m *Manager) refreshGroupMembers(ctx context.Context, groupJID types.JID) {
 			if err != nil || !contact.Found {
 				continue
 			}
-			if full := sanitizeName(contact.FullName); full != "" {
-				name = full
-				break
+			if full := sanitizeName(contact.FullName); full != "" && fullName == "" {
+				fullName = full
 			}
-			if push := sanitizeName(contact.PushName); push != "" {
-				name = push
+			if push := sanitizeName(contact.PushName); push != "" && pushName == "" {
+				pushName = push
 			}
 		}
-		if name == "" {
-			name = sanitizeName(participant.DisplayName)
+		if pushName == "" {
+			pushName = sanitizeName(participant.DisplayName)
 		}
 
 		lid := normalizeJID(participant.LID)
@@ -454,8 +530,8 @@ func (m *Manager) refreshGroupMembers(ctx context.Context, groupJID types.JID) {
 			phone = participantJID
 		}
 
-		if name != "" || lid != "" || phone != "" {
-			_ = m.db.UpsertContactAliases(participantJID, lid, phone, "", name, "")
+		if fullName != "" || pushName != "" || lid != "" || phone != "" {
+			_ = m.db.UpsertContactAliases(participantJID, lid, phone, pushName, fullName, "")
 		}
 	}
 

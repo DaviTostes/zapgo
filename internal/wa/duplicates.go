@@ -34,10 +34,24 @@ func (m *Manager) mergeDuplicateChatsSoon() {
 // mergeDuplicateChats junta conversas que existem tanto por LID quanto por
 // telefone para o mesmo contato.
 func (m *Manager) mergeDuplicateChats() {
+	m.mergeMu.Lock()
+	if m.mergeRunning {
+		m.mergeMu.Unlock()
+		return
+	}
+	m.mergeRunning = true
+	m.mergeMu.Unlock()
+	defer func() {
+		m.mergeMu.Lock()
+		m.mergeRunning = false
+		m.mergeMu.Unlock()
+	}()
+
 	pairs, err := m.db.ContactAliasPairs()
 	if err != nil {
 		return
 	}
+	changed := false
 	for _, pair := range pairs {
 		lid, phone := pair[0], pair[1]
 		if lid == "" || phone == "" || lid == phone {
@@ -53,11 +67,12 @@ func (m *Manager) mergeDuplicateChats() {
 				m.log.Warnf("renomear conversa %s/%s: %v", lid, phone, err)
 				continue
 			}
+			m.remapActiveChat(lid, phone)
 			if name, nameErr := m.db.ContactDisplayName(phone); nameErr == nil && name != "" {
 				_ = m.db.SetChatName(phone, name)
 			}
 			m.emitChat(phone)
-			m.emit(Event{Type: EventRefresh})
+			changed = true
 			continue
 		}
 
@@ -65,11 +80,23 @@ func (m *Manager) mergeDuplicateChats() {
 			m.log.Warnf("juntar conversas %s/%s: %v", lid, phone, err)
 			continue
 		}
+		m.remapActiveChat(lid, phone)
 		// Prefere o nome completo do contato salvo após a junção.
 		if name, err := m.db.ContactDisplayName(phone); err == nil && name != "" {
 			_ = m.db.SetChatName(phone, name)
 		}
 		m.emitChat(phone)
+		changed = true
+	}
+	if changed {
 		m.emit(Event{Type: EventRefresh})
 	}
+}
+
+func (m *Manager) remapActiveChat(oldJID, newJID string) {
+	m.mu.Lock()
+	if m.activeChat == oldJID {
+		m.activeChat = newJID
+	}
+	m.mu.Unlock()
 }

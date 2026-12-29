@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/davitostes/zapgo/internal/store"
+	"github.com/davitostes/zapgo/internal/ui/anim"
 	"github.com/davitostes/zapgo/internal/ui/modal"
 	"github.com/davitostes/zapgo/internal/ui/theme"
 	"github.com/davitostes/zapgo/internal/wa"
@@ -23,6 +24,8 @@ type Controller struct {
 	callID   string
 	chatJID  string
 	title    string
+	incoming bool
+	dialing  bool
 	status   *qt.QLabel
 	timer    *qt.QLabel
 	accept   *qt.QPushButton
@@ -30,6 +33,7 @@ type Controller struct {
 	mute     *qt.QPushButton
 	hangup   *qt.QPushButton
 	audio    *audioSession
+	ring     *pulseRing
 	answered bool
 	muted    bool
 	closing  bool
@@ -47,10 +51,32 @@ func New(mgr *wa.Manager) *Controller {
 // SetParent define a janela usada como pai dos diálogos.
 func (c *Controller) SetParent(parent *qt.QWidget) { c.parent = parent }
 
+// Close encerra qualquer chamada ativa (usado ao fechar o aplicativo).
+func (c *Controller) Close() {
+	if c == nil {
+		return
+	}
+	if c.callID != "" {
+		id := c.callID
+		go func() { _ = c.wa.HangupCall(id) }()
+	}
+	c.closeWindow()
+}
+
 // StartOutgoing inicia uma chamada para a conversa.
 func (c *Controller) StartOutgoing(chat store.Chat) {
-	if c.callID != "" || chat.JID == "" {
+	if c.callID != "" || c.dialing || chat.JID == "" {
 		return
+	}
+
+	c.dialing = true
+	c.incoming = false
+	c.chatJID = chat.JID
+	c.title = chat.DisplayName()
+	c.answered = false
+	c.openWindow(false)
+	if c.status != nil {
+		c.status.SetText("Chamando…")
 	}
 
 	go func() {
@@ -59,16 +85,18 @@ func (c *Controller) StartOutgoing(chat store.Chat) {
 		callID, err := c.wa.StartCall(ctx, chat.JID)
 
 		mainthread.Start(func() {
+			c.dialing = false
 			if err != nil {
+				c.closeWindow()
 				modal.Error(c.parent, "Chamada", err.Error())
 				return
 			}
+			if c.dlg == nil {
+				// O usuário fechou a janela enquanto discava.
+				go func() { _ = c.wa.HangupCall(callID) }()
+				return
+			}
 			c.callID = callID
-			c.chatJID = chat.JID
-			c.title = chat.DisplayName()
-			c.answered = false
-			c.openWindow(false)
-			c.status.SetText("Chamando…")
 			c.startAudio()
 		})
 	}()
@@ -76,50 +104,91 @@ func (c *Controller) StartOutgoing(chat store.Chat) {
 
 // HandleIncoming mostra a janela de chamada recebida.
 func (c *Controller) HandleIncoming(ev wa.Event) {
-	if c.callID != "" {
+	if c.callID != "" || c.dialing {
 		return
 	}
 
 	c.callID = ev.CallID
 	c.chatJID = ev.ChatJID
+	c.incoming = true
 	c.answered = false
 	c.title = c.displayName(ev.PeerJID)
 	c.openWindow(true)
 
-	if ev.CallVideo {
-		c.status.SetText("Chamada de vídeo recebida (áudio apenas)")
-	} else {
-		c.status.SetText("Chamada recebida")
+	if c.status != nil {
+		if ev.CallVideo {
+			c.status.SetText("Chamada de vídeo recebida (áudio apenas)")
+		} else {
+			c.status.SetText("Chamada recebida")
+		}
 	}
 }
 
 // HandleState atualiza a janela conforme a fase da chamada.
 func (c *Controller) HandleState(ev wa.Event) {
-	if ev.CallID == "" || ev.CallID != c.callID {
+	if ev.CallID == "" {
+		return
+	}
+	// Aceita eventos precoces que chegam antes de StartOutgoing receber o callID.
+	if c.dialing && c.callID == "" && ev.ChatJID == c.chatJID {
+		c.callID = ev.CallID
+	}
+	if ev.CallID != c.callID {
 		return
 	}
 
 	switch ev.CallPhase {
 	case "ringing":
 		if c.dlg == nil {
-			c.openWindow(true)
+			c.openWindow(c.incoming)
 		}
-		c.status.SetText("Tocando…")
-		c.showIncomingButtons(true)
+		if c.status != nil {
+			c.status.SetText("Tocando…")
+		}
+		if c.ring != nil {
+			c.ring.Start()
+		}
+		if c.incoming {
+			c.showIncomingButtons(true)
+			c.showInCallButtons(false)
+		} else {
+			c.showIncomingButtons(false)
+			c.showInCallButtons(true)
+		}
 
 	case "connecting":
-		c.status.SetText("Conectando…")
+		if c.dlg == nil {
+			return
+		}
+		if c.ring != nil {
+			c.ring.Stop()
+		}
+		if c.status != nil {
+			c.status.SetText("Conectando…")
+		}
 		c.showIncomingButtons(false)
 		c.showInCallButtons(false)
 
 	case "active":
+		if c.dlg == nil {
+			return
+		}
+		if c.ring != nil {
+			c.ring.Stop()
+		}
 		c.answered = true
 		c.startedAt = time.Now()
-		c.tick.Start(1000)
+		if c.tick != nil {
+			c.tick.Start(1000)
+		}
 		c.startAudio()
-		c.status.SetText("Em chamada")
-		c.timer.SetText("0:00")
-		c.timer.SetVisible(true)
+		if c.status != nil {
+			c.status.SetText("Em chamada")
+		}
+		if c.timer != nil {
+			c.timer.SetText("0:00")
+			c.timer.SetVisible(true)
+		}
 		c.showIncomingButtons(false)
 		c.showInCallButtons(true)
 
@@ -137,9 +206,18 @@ func (c *Controller) openWindow(incoming bool) {
 
 	dialog := qt.NewQDialog(c.parent)
 	dialog.SetWindowTitle("Chamada")
-	dialog.SetWindowModality(qt.ApplicationModal)
+	dialog.SetWindowModality(qt.NonModal)
 	dialog.SetMinimumWidth(400)
 	dialog.Resize(400, 430)
+
+	// Evita desligar acidentalmente uma chamada ativa ao apertar Esc.
+	dialog.OnKeyPressEvent(func(super func(e *qt.QKeyEvent), e *qt.QKeyEvent) {
+		if e.Key() == int(qt.Key_Escape) && !c.closing {
+			e.Ignore()
+			return
+		}
+		super(e)
+	})
 
 	avatarPath := ""
 	if chat, err := c.wa.Chat(c.chatJID); err == nil {
@@ -147,8 +225,16 @@ func (c *Controller) openWindow(incoming bool) {
 	}
 	avatar := modal.AvatarLabel(avatarPath, c.title, theme.AvatarColor(t, c.chatJID), 88)
 
+	avatarWrap := qt.NewQWidget2()
+	avatarWrap.SetFixedSize2(140, 140)
+	ring := newPulseRing(avatarWrap)
+	ring.widget.SetGeometry(0, 0, 140, 140)
+	avatar.QWidget.SetParent(avatarWrap)
+	avatar.QWidget.SetGeometry(26, 26, 88, 88)
+	c.ring = ring
+
 	title := qt.NewQLabel3(c.title)
-	title.SetStyleSheet("font-size:19px;font-weight:700;")
+	title.SetObjectName(*qt.NewQAnyStringView3("callName"))
 	title.SetAlignment(qt.AlignCenter)
 	title.SetWordWrap(true)
 
@@ -157,7 +243,7 @@ func (c *Controller) openWindow(incoming bool) {
 	c.status.SetAlignment(qt.AlignCenter)
 
 	c.timer = qt.NewQLabel3("0:00")
-	c.timer.SetStyleSheet("font-size:26px;font-weight:600;")
+	c.timer.SetObjectName(*qt.NewQAnyStringView3("callTimer"))
 	c.timer.SetAlignment(qt.AlignCenter)
 	c.timer.SetVisible(false)
 
@@ -195,7 +281,7 @@ func (c *Controller) openWindow(incoming bool) {
 	layout := qt.NewQVBoxLayout2()
 	layout.SetContentsMargins(28, 26, 28, 24)
 	layout.SetSpacing(10)
-	layout.AddWidget3(avatar.QWidget, 0, qt.AlignHCenter)
+	layout.AddWidget3(avatarWrap, 0, qt.AlignHCenter)
 	layout.AddSpacing(4)
 	layout.AddWidget(title.QWidget)
 	layout.AddWidget(c.status.QWidget)
@@ -207,7 +293,7 @@ func (c *Controller) openWindow(incoming bool) {
 	c.tick = qt.NewQTimer2(dialog.QObject)
 	c.tick.SetInterval(1000)
 	c.tick.OnTimeout(func() {
-		if c.answered {
+		if c.answered && c.timer != nil {
 			duration := time.Since(c.startedAt)
 			c.timer.SetText(fmt.Sprintf("%d:%02d", int(duration.Minutes()), int(duration.Seconds())%60))
 		}
@@ -222,40 +308,60 @@ func (c *Controller) openWindow(incoming bool) {
 	c.dlg = dialog
 	c.showIncomingButtons(incoming)
 	c.showInCallButtons(!incoming)
+	if incoming && c.ring != nil {
+		c.ring.Start()
+	}
 	dialog.Show()
 }
 
 func (c *Controller) acceptCall() {
-	if c.callID == "" {
+	if c.callID == "" || c.dlg == nil {
 		return
 	}
-	c.status.SetText("Conectando…")
+	callID := c.callID
+	if c.status != nil {
+		c.status.SetText("Conectando…")
+	}
 	c.showIncomingButtons(false)
 	c.showInCallButtons(false)
 	c.startAudio()
 	go func() {
-		if err := c.wa.AnswerCall(c.callID); err != nil {
-			mainthread.Start(func() { c.status.SetText("Falha ao atender: " + err.Error()) })
+		if err := c.wa.AnswerCall(callID); err != nil {
+			mainthread.Start(func() {
+				if c.dlg != nil && c.callID == callID && c.status != nil {
+					c.status.SetText("Falha ao atender: " + err.Error())
+				}
+			})
 		}
 	}()
 }
 
 func (c *Controller) rejectCall() {
 	if c.callID != "" {
-		_ = c.wa.RejectCall(c.callID)
+		id := c.callID
+		go func() { _ = c.wa.RejectCall(id) }()
 	}
-	c.status.SetText("Chamada recusada")
+	if c.status != nil {
+		c.status.SetText("Chamada recusada")
+	}
 	c.showIncomingButtons(false)
 	c.showInCallButtons(false)
-	c.closeTim.Start(800)
+	if c.closeTim != nil {
+		c.closeTim.Start(800)
+	}
 }
 
 func (c *Controller) hangupCall() {
 	if c.callID != "" {
-		_ = c.wa.HangupCall(c.callID)
+		id := c.callID
+		go func() { _ = c.wa.HangupCall(id) }()
 	}
-	c.status.SetText("Encerrando…")
-	c.closeTim.Start(1500)
+	if c.status != nil {
+		c.status.SetText("Encerrando…")
+	}
+	if c.closeTim != nil {
+		c.closeTim.Start(1500)
+	}
 }
 
 func (c *Controller) toggleMute() {
@@ -263,15 +369,17 @@ func (c *Controller) toggleMute() {
 	if c.audio != nil {
 		c.audio.setMuted(c.muted)
 	}
-	if c.muted {
-		c.mute.SetText("Ativar som")
-	} else {
-		c.mute.SetText("Mudo")
+	if c.mute != nil {
+		if c.muted {
+			c.mute.SetText("Ativar som")
+		} else {
+			c.mute.SetText("Mudo")
+		}
 	}
 }
 
 func (c *Controller) startAudio() {
-	if c.audio != nil || c.callID == "" {
+	if c.audio != nil || c.callID == "" || c.dlg == nil {
 		return
 	}
 	call := c.wa.CallByID(c.callID)
@@ -280,7 +388,9 @@ func (c *Controller) startAudio() {
 	}
 	audio, err := newAudioSession(call, c.dlg.QObject)
 	if err != nil {
-		c.status.SetText("Áudio indisponível: " + err.Error())
+		if c.status != nil {
+			c.status.SetText("Áudio indisponível: " + err.Error())
+		}
 		return
 	}
 	c.audio = audio
@@ -290,6 +400,9 @@ func (c *Controller) startAudio() {
 }
 
 func (c *Controller) finish(status string) {
+	if c.ring != nil {
+		c.ring.Stop()
+	}
 	if c.audio != nil {
 		c.audio.close()
 		c.audio = nil
@@ -312,7 +425,9 @@ func (c *Controller) finish(status string) {
 	}
 	c.showIncomingButtons(false)
 	c.showInCallButtons(false)
-	c.closeTim.Start(1600)
+	if c.closeTim != nil {
+		c.closeTim.Start(1600)
+	}
 }
 
 func (c *Controller) showIncomingButtons(visible bool) {
@@ -341,7 +456,8 @@ func (c *Controller) closeWindow() {
 
 func (c *Controller) windowClosed() {
 	if !c.closing && c.callID != "" {
-		_ = c.wa.HangupCall(c.callID)
+		id := c.callID
+		go func() { _ = c.wa.HangupCall(id) }()
 	}
 	if c.audio != nil {
 		c.audio.close()
@@ -350,13 +466,30 @@ func (c *Controller) windowClosed() {
 	if c.tick != nil {
 		c.tick.Stop()
 	}
+	if c.ring != nil {
+		c.ring.Stop()
+		c.ring = nil
+	}
 	if c.closeTim != nil {
 		c.closeTim.Stop()
 	}
+	if c.dlg != nil {
+		c.dlg.DeleteLater()
+	}
 
 	c.dlg = nil
+	c.status = nil
+	c.timer = nil
+	c.accept = nil
+	c.reject = nil
+	c.mute = nil
+	c.hangup = nil
+	c.tick = nil
+	c.closeTim = nil
 	c.callID = ""
 	c.chatJID = ""
+	c.incoming = false
+	c.dialing = false
 	c.answered = false
 	c.muted = false
 	c.closing = false
@@ -372,16 +505,32 @@ func (c *Controller) displayName(peerJID string) string {
 	return peerJID
 }
 
-// ShowLog exibe o histórico de chamadas.
+// ShowLog exibe o histórico de chamadas (carregamento em segundo plano sem consultas N+1).
 func ShowLog(parent *qt.QWidget, mgr *wa.Manager) {
-	calls, err := mgr.CallLog(100)
-	if err != nil {
-		modal.Error(parent, "Chamadas", err.Error())
-		return
-	}
+	go func() {
+		calls, err := mgr.CallLog(100)
+		chatMap := map[string]store.Chat{}
+		if err == nil && len(calls) > 0 {
+			if chats, cerr := mgr.Chats(500); cerr == nil {
+				for _, ch := range chats {
+					chatMap[ch.JID] = ch
+				}
+			}
+		}
+		mainthread.Start(func() {
+			if err != nil {
+				modal.Error(parent, "Chamadas", err.Error())
+				return
+			}
+			renderCallLog(parent, calls, chatMap)
+		})
+	}()
+}
 
+func renderCallLog(parent *qt.QWidget, calls []store.Call, chatMap map[string]store.Chat) {
 	t := theme.Current()
 	shell := modal.NewShell(parent, "Chamadas", "Histórico das últimas chamadas recebidas e efetuadas.")
+	defer shell.DeleteLater()
 	shell.SetMinimumWidth(560)
 	shell.Resize(620, 520)
 
@@ -400,15 +549,17 @@ func ShowLog(parent *qt.QWidget, mgr *wa.Manager) {
 	list := modal.List()
 	for _, call := range calls {
 		name := call.PeerJID
-		if chat, err := mgr.Chat(call.PeerJID); err == nil {
+		avatarPath := ""
+		if chat, ok := chatMap[call.PeerJID]; ok {
 			name = chat.DisplayName()
+			avatarPath = chat.AvatarPath
+		} else if i := strings.IndexByte(name, '@'); i > 0 {
+			name = name[:i]
 		}
 
 		direction := "Recebida"
-		badge := "↙"
 		if call.Direction == "out" {
 			direction = "Efetuada"
-			badge = "↗"
 		}
 
 		status := callStatusLabel(call.Status)
@@ -426,7 +577,8 @@ func ShowLog(parent *qt.QWidget, mgr *wa.Manager) {
 		}
 
 		row := modal.Row(modal.RowOptions{
-			Badge:        badge,
+			AvatarPath:   avatarPath,
+			Badge:        name,
 			BadgeColor:   theme.AvatarColor(t, call.PeerJID),
 			Title:        name,
 			Subtitle:     direction + " · " + time.UnixMilli(call.StartedAt).Format("02/01 às 15:04"),
@@ -455,7 +607,98 @@ func callStatusLabel(status string) string {
 		return "Tocando"
 	case "calling":
 		return "Chamando"
+	case "connecting":
+		return "Conectando"
+	case "waiting":
+		return "Aguardando"
+	case "idle", "":
+		return "Finalizada"
 	default:
-		return status
+		return "Finalizada"
 	}
+}
+
+// pulseRing desenha ondas suaves ao redor do avatar durante o toque.
+type pulseRing struct {
+	widget *qt.QWidget
+	timer  *qt.QTimer
+	phase  float64
+	active bool
+}
+
+func newPulseRing(parent *qt.QWidget) *pulseRing {
+	widget := qt.NewQWidget(parent)
+	widget.SetAttribute(qt.WA_TransparentForMouseEvents)
+	ring := &pulseRing{widget: widget}
+	widget.OnPaintEvent(func(super func(event *qt.QPaintEvent), event *qt.QPaintEvent) {
+		ring.paint()
+	})
+	ring.timer = qt.NewQTimer2(widget.QObject)
+	ring.timer.SetInterval(40)
+	ring.timer.OnTimeout(func() {
+		if !anim.Enabled() {
+			ring.timer.Stop()
+			return
+		}
+		ring.phase += 0.035
+		if ring.phase > 1 {
+			ring.phase -= 1
+		}
+		widget.Update()
+	})
+	return ring
+}
+
+func (r *pulseRing) Start() {
+	if r == nil || r.active {
+		return
+	}
+	r.active = true
+	if anim.Enabled() {
+		r.timer.Start(40)
+	}
+	r.widget.Update()
+}
+
+func (r *pulseRing) Stop() {
+	if r == nil {
+		return
+	}
+	r.active = false
+	r.timer.Stop()
+	r.widget.Update()
+}
+
+func (r *pulseRing) paint() {
+	if r == nil || !r.active || !anim.Enabled() {
+		return
+	}
+	t := theme.Current()
+	width, height := r.widget.Width(), r.widget.Height()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	painter := qt.NewQPainter2(r.widget.QPaintDevice)
+	defer painter.Delete()
+	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
+	painter.SetBrushWithStyle(qt.NoBrush)
+	center := qt.NewQPointF3(float64(width)/2, float64(height)/2)
+	defer center.Delete()
+	// Raio máximo de 67 px mantém o anel totalmente dentro do widget 140×140.
+	for i := 0; i < 3; i++ {
+		progress := r.phase + float64(i)/3
+		if progress > 1 {
+			progress -= 1
+		}
+		radius := 45 + progress*22
+		color := qt.NewQColor6(t.Accent)
+		color.SetAlphaF(float32(0.22 * (1 - progress)))
+		pen := qt.NewQPen3(color)
+		pen.SetWidthF(2)
+		painter.SetPenWithPen(pen)
+		painter.DrawEllipse3(center, radius, radius)
+		pen.Delete()
+		color.Delete()
+	}
+	painter.End()
 }

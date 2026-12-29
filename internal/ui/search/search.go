@@ -12,6 +12,7 @@ import (
 	"github.com/davitostes/zapgo/internal/ui/theme"
 	"github.com/davitostes/zapgo/internal/wa"
 	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/mainthread"
 )
 
 const (
@@ -40,6 +41,7 @@ func Show(opts Options) {
 
 	t := theme.Current()
 	shell := modal.NewShell(opts.Parent, title, "Digite para procurar no histórico de mensagens.")
+	defer shell.DeleteLater()
 	shell.SetMinimumWidth(720)
 	shell.Resize(820, 620)
 
@@ -54,9 +56,17 @@ func Show(opts Options) {
 	countLabel.SetAlignment(qt.AlignRight | qt.AlignVCenter)
 
 	list := modal.List()
+	emptyLabel := modal.Empty("Digite palavras-chave para pesquisar no histórico.")
 
+	stack := qt.NewQStackedWidget2()
+	stack.AddWidget(emptyLabel.QWidget)
+	stack.AddWidget(list.QWidget)
+	stack.SetCurrentWidget(emptyLabel.QWidget)
+
+	opened := false
+	var chosenJID, chosenMsg string
 	openResult := func(item *qt.QListWidgetItem) {
-		if item == nil {
+		if opened || item == nil {
 			return
 		}
 		jidValue := item.Data(roleJID)
@@ -64,9 +74,12 @@ func Show(opts Options) {
 		if jidValue == nil || msgValue == nil {
 			return
 		}
-		if opts.OnOpen != nil {
-			opts.OnOpen(jidValue.ToString(), msgValue.ToString())
+		chosenJID = jidValue.ToString()
+		chosenMsg = msgValue.ToString()
+		if chosenJID == "" || chosenMsg == "" {
+			return
 		}
+		opened = true
 		shell.Accept()
 	}
 
@@ -78,43 +91,78 @@ func Show(opts Options) {
 		}
 	})
 
+	closed := false
+	searchGen := 0
 	timer := qt.NewQTimer2(shell.QObject)
 	timer.SetSingleShot(true)
-	timer.SetInterval(250)
+	timer.SetInterval(220)
 	timer.OnTimeout(func() {
 		query := strings.TrimSpace(input.Text())
-		list.Clear()
+		searchGen++
+		gen := searchGen
+
 		if query == "" {
+			list.Clear()
 			countLabel.SetText("")
+			emptyLabel.SetText("Digite palavras-chave para pesquisar no histórico.")
+			stack.SetCurrentWidget(emptyLabel.QWidget)
 			return
 		}
 
-		results, err := opts.Manager.Search(query, opts.ChatJID, 60)
-		if err != nil {
-			countLabel.SetText("Falha na busca")
-			return
-		}
+		countLabel.SetText("Buscando…")
+		go func() {
+			results, err := opts.Manager.Search(query, opts.ChatJID, 60)
+			avatars := make([]string, len(results))
+			if err == nil {
+				for i, r := range results {
+					avatars[i] = opts.Manager.CachedAvatarPath(r.ChatJID)
+				}
+			}
+			mainthread.Start(func() {
+				if closed || gen != searchGen {
+					return
+				}
+				list.Clear()
+				if err != nil {
+					countLabel.SetText("Falha na busca")
+					emptyLabel.SetText("Não foi possível concluir a busca.")
+					stack.SetCurrentWidget(emptyLabel.QWidget)
+					return
+				}
+				if len(results) == 0 {
+					countLabel.SetText("Nenhum resultado")
+					emptyLabel.SetText("Nenhuma mensagem encontrada para “" + query + "”.")
+					stack.SetCurrentWidget(emptyLabel.QWidget)
+					return
+				}
+				if len(results) == 1 {
+					countLabel.SetText("1 resultado")
+				} else {
+					countLabel.SetText(fmt.Sprintf("%d resultados", len(results)))
+				}
 
-		if len(results) == 0 {
-			countLabel.SetText("Nenhum resultado")
-			return
-		}
-		countLabel.SetText(fmt.Sprintf("%d resultado(s)", len(results)))
-
-		for _, result := range results {
-			row := modal.Row(modal.RowOptions{
-				Badge:    resultTitle(result),
-				Title:    resultTitle(result),
-				Subtitle: resultSnippet(result),
-				Caption:  formatTime(result.Timestamp),
+				for i, result := range results {
+					row := modal.Row(modal.RowOptions{
+						AvatarPath: avatars[i],
+						Badge:      resultTitle(result),
+						Title:      resultTitle(result),
+						Subtitle:   resultSnippet(opts.Manager, result),
+						Caption:    formatTime(result.Timestamp),
+					})
+					item := modal.AddRow(list, row)
+					vJID := qt.NewQVariant11(result.ChatJID)
+					vMsg := qt.NewQVariant11(result.ID)
+					item.SetData(roleJID, vJID)
+					item.SetData(roleMsg, vMsg)
+					vJID.Delete()
+					vMsg.Delete()
+				}
+				stack.SetCurrentWidget(list.QWidget)
 			})
-			item := modal.AddRow(list, row)
-			item.SetData(roleJID, qt.NewQVariant11(result.ChatJID))
-			item.SetData(roleMsg, qt.NewQVariant11(result.ID))
-		}
+		}()
 	})
 
-	input.OnTextChanged(func(string) { timer.Start(250) })
+	input.OnTextChanged(func(string) { timer.Start(220) })
 
 	topRow := qt.NewQHBoxLayout2()
 	topRow.SetSpacing(10)
@@ -125,11 +173,177 @@ func Show(opts Options) {
 	closeBtn.OnClicked(func() { shell.Accept() })
 
 	shell.AddLayout(topRow.QLayout)
-	shell.AddExpanding(list.QWidget)
+	shell.AddExpanding(stack.QWidget)
 	shell.Footer(closeBtn)
 
 	input.SetFocus()
 	shell.Exec()
+	closed = true
+	timer.Stop()
+
+	if opened && opts.OnOpen != nil {
+		opts.OnOpen(chosenJID, chosenMsg)
+	}
+}
+
+// ShowStarred abre o diálogo modal listando mensagens favoritadas (globais ou da conversa).
+func ShowStarred(opts Options) {
+	if opts.Manager == nil {
+		return
+	}
+	title := opts.Title
+	if title == "" {
+		title = "Mensagens favoritas"
+	}
+
+	t := theme.Current()
+	shell := modal.NewShell(opts.Parent, title, "Clique em uma mensagem para abrir na conversa.")
+	defer shell.DeleteLater()
+	shell.SetMinimumWidth(720)
+	shell.Resize(820, 620)
+
+	input := qt.NewQLineEdit2()
+	input.SetPlaceholderText("Filtrar favoritas…")
+	input.SetClearButtonEnabled(true)
+	if icon := icons.AssetColored("search", t.Muted, 16); icon != nil {
+		input.AddAction2(icon, qt.QLineEdit__LeadingPosition)
+	}
+
+	countLabel := modal.Hint("Carregando…")
+	countLabel.SetAlignment(qt.AlignRight | qt.AlignVCenter)
+
+	list := modal.List()
+	emptyLabel := modal.Empty("Carregando mensagens favoritas…")
+
+	stack := qt.NewQStackedWidget2()
+	stack.AddWidget(emptyLabel.QWidget)
+	stack.AddWidget(list.QWidget)
+	stack.SetCurrentWidget(emptyLabel.QWidget)
+
+	opened := false
+	var chosenJID, chosenMsg string
+	openResult := func(item *qt.QListWidgetItem) {
+		if opened || item == nil {
+			return
+		}
+		jidValue := item.Data(roleJID)
+		msgValue := item.Data(roleMsg)
+		if jidValue == nil || msgValue == nil {
+			return
+		}
+		chosenJID = jidValue.ToString()
+		chosenMsg = msgValue.ToString()
+		if chosenJID == "" || chosenMsg == "" {
+			return
+		}
+		opened = true
+		shell.Accept()
+	}
+
+	list.OnItemClicked(openResult)
+	list.OnItemActivated(openResult)
+	input.OnReturnPressed(func() {
+		if list.Count() > 0 {
+			openResult(list.Item(0))
+		}
+	})
+
+	var allResults []store.Message
+	var allAvatars []string
+
+	render := func(filter string) {
+		list.Clear()
+		needle := strings.ToLower(strings.TrimSpace(filter))
+		shown := 0
+		for i, result := range allResults {
+			titleStr := resultTitle(result)
+			snippet := resultSnippet(opts.Manager, result)
+			if needle != "" &&
+				!strings.Contains(strings.ToLower(titleStr), needle) &&
+				!strings.Contains(strings.ToLower(snippet), needle) {
+				continue
+			}
+			row := modal.Row(modal.RowOptions{
+				AvatarPath: allAvatars[i],
+				Badge:      titleStr,
+				Title:      titleStr,
+				Subtitle:   "★ " + snippet,
+				Caption:    formatTime(result.Timestamp),
+			})
+			item := modal.AddRow(list, row)
+			vJID := qt.NewQVariant11(result.ChatJID)
+			vMsg := qt.NewQVariant11(result.ID)
+			item.SetData(roleJID, vJID)
+			item.SetData(roleMsg, vMsg)
+			vJID.Delete()
+			vMsg.Delete()
+			shown++
+		}
+		if shown == 0 {
+			if len(allResults) == 0 {
+				countLabel.SetText("Nenhuma favorita")
+				emptyLabel.SetText("Você ainda não favoritou nenhuma mensagem.\nClique com o botão direito em uma mensagem para favoritá-la.")
+			} else {
+				countLabel.SetText("Nenhum resultado")
+				emptyLabel.SetText("Nenhuma mensagem favorita corresponde ao filtro.")
+			}
+			stack.SetCurrentWidget(emptyLabel.QWidget)
+			return
+		}
+		if shown == 1 {
+			countLabel.SetText("1 mensagem")
+		} else {
+			countLabel.SetText(fmt.Sprintf("%d mensagens", shown))
+		}
+		stack.SetCurrentWidget(list.QWidget)
+	}
+
+	closed := false
+	input.OnTextChanged(func(text string) { render(text) })
+
+	go func() {
+		results, err := opts.Manager.StarredMessages(opts.ChatJID, 200)
+		avatarPaths := make([]string, len(results))
+		if err == nil {
+			for i, r := range results {
+				avatarPaths[i] = opts.Manager.CachedAvatarPath(r.ChatJID)
+			}
+		}
+		mainthread.Start(func() {
+			if closed {
+				return
+			}
+			if err != nil {
+				countLabel.SetText("Falha ao carregar")
+				emptyLabel.SetText("Não foi possível carregar as mensagens favoritas.")
+				stack.SetCurrentWidget(emptyLabel.QWidget)
+				return
+			}
+			allResults = results
+			allAvatars = avatarPaths
+			render(input.Text())
+		})
+	}()
+
+	topRow := qt.NewQHBoxLayout2()
+	topRow.SetSpacing(10)
+	topRow.AddWidget2(input.QWidget, 1)
+	topRow.AddWidget(countLabel.QWidget)
+
+	closeBtn := modal.Secondary("Fechar")
+	closeBtn.OnClicked(func() { shell.Accept() })
+
+	shell.AddLayout(topRow.QLayout)
+	shell.AddExpanding(stack.QWidget)
+	shell.Footer(closeBtn)
+
+	input.SetFocus()
+	shell.Exec()
+	closed = true
+
+	if opened && opts.OnOpen != nil {
+		opts.OnOpen(chosenJID, chosenMsg)
+	}
 }
 
 func resultTitle(m store.Message) string {
@@ -140,8 +354,12 @@ func resultTitle(m store.Message) string {
 	return name
 }
 
-func resultSnippet(m store.Message) string {
-	content := strings.ReplaceAll(store.PlainText(m.Content()), "\n", " ")
+func resultSnippet(mgr *wa.Manager, m store.Message) string {
+	content := store.PlainText(m.Content())
+	if mgr != nil {
+		content = mgr.ResolveMentionsText(content)
+	}
+	content = strings.ReplaceAll(content, "\n", " ")
 	if runes := []rune(content); len(runes) > 90 {
 		content = string(runes[:90]) + "…"
 	}

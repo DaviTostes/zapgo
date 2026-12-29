@@ -86,7 +86,7 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	if err := db.SQL().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("contar migrations: %v", err)
 	}
-	if applied != 10 {
-		t.Fatalf("esperava 10 migrations aplicadas, veio %d", applied)
+	if applied != 13 {
+		t.Fatalf("esperava 13 migrations aplicadas, veio %d", applied)
 	}
 }

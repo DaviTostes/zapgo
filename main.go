@@ -5,8 +5,10 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"runtime/debug"
 
 	"github.com/davitostes/zapgo/internal/config"
+	"github.com/davitostes/zapgo/internal/memtrim"
 	"github.com/davitostes/zapgo/internal/singleinstance"
 	"github.com/davitostes/zapgo/internal/store"
 	"github.com/davitostes/zapgo/internal/ui"
@@ -14,6 +16,15 @@ import (
 )
 
 func main() {
+	// Ajusta o alocador C e o GC antes de abrir bancos/threads para manter o RSS baixo.
+	memtrim.Init()
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(40)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(64 << 20)
+	}
+
 	// Qt exige que a UI rode na thread principal do processo.
 	runtime.LockOSThread()
 

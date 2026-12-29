@@ -52,6 +52,12 @@ Cliente desktop de WhatsApp construído com Go, Qt 6 e whatsmeow.
 - [x] Fixar, silenciar e arquivar conversa
 - [x] Rascunhos por conversa
 - [x] Notificações nativas com clique para abrir a conversa
+- [x] Prévia de links (recebida e enviada) com cartão clicável
+- [x] Enquetes: criar, votar e ver contagem
+- [x] Menções exibidas com nomes e envio de menção real em grupos
+- [x] Arquivadas (ver/desarquivar), marcar como não lida e limpar conversa
+- [x] Indicador de mensagem editada e divisor de não lidas
+- [x] Rolagem carrega mensagens antigas automaticamente ao chegar no topo
 
 **M4 — Grupos e extras**
 
@@ -61,7 +67,7 @@ Cliente desktop de WhatsApp construído com Go, Qt 6 e whatsmeow.
 - [x] Bloquear contato
 - [x] Mensagens temporárias (24h, 7d, 90d)
 - [x] Mídia de visualização única (download e abertura)
-- [ ] Enquetes interativas (aparecem como placeholder)
+- [x] Enquetes interativas (criar, votar, apuração)
 - [x] Avatares de contato/grupo
 
 **M5 — Chamadas**
@@ -136,11 +142,13 @@ em `app.db`.
 2. Aguarde o histórico inicial.
 3. Clique numa conversa para abrir.
 4. **Clipe** envia arquivos; **emoji** abre a paleta; **imagem** envia fotos; **microfone** grava voz.
-5. **Ligar** inicia uma chamada de voz 1:1.
-6. **Chamadas** abre o histórico; **Backup** exporta o banco.
-7. `Ctrl+K` busca em todas as mensagens.
-8. O **⚙** em "Mensagens" abre temas, ícone da bandeja e wallpaper.
-9. O menu `⋯` do cabeçalho traz informações do grupo, bloqueio, mensagens
+5. `Ctrl+V` cola a imagem da área de transferência (o texto do campo vira legenda);
+   também funciona copiar uma imagem no gerenciador de arquivos e colar.
+6. **Ligar** inicia uma chamada de voz 1:1.
+7. **Chamadas** abre o histórico; **Backup** exporta o banco.
+8. `Ctrl+K` busca em todas as mensagens.
+9. O **⚙** em "Mensagens" abre temas, ícone da bandeja e wallpaper.
+10. O menu `⋯` do cabeçalho traz informações do grupo, bloqueio, mensagens
    temporárias e busca na conversa. O `⋯` da bolha traz responder, reagir,
    editar/apagar, copiar e favoritar.
 
@@ -150,7 +158,7 @@ em `app.db`.
 ~/.local/share/zapgo/
 ├── app.db     # chats, mensagens, chamadas, configurações
 ├── wa.db      # sessão do WhatsApp
-├── media/     # mídia baixada (files/ e thumbs/)
+├── media/     # mídia baixada (files/, thumbs/, links/, stickers/, avatars/)
 └── logs/
 ```
 
@@ -166,11 +174,16 @@ os dados já presentes em `app.db`. Combine com
 
 - **Chamadas**: apenas áudio 1:1. Vídeo e grupo ainda não; sem cancelamento
   de eco (use headset).
-- **Grupos**: sem enquetes interativas e sem foto/avatar de grupo.
+- **Grupos**: sem edição de nome/tema/foto nem promoção/rebaixamento de admins.
 - **Mídia**: vídeos não-MP4 são convertidos com ffmpeg antes do envio.
 - **i18n**: pendente (UI em pt-BR).
 - **Recibos de leitura de grupo**: só o contador local é zerado.
 - **Histórico**: apenas o que o celular envia no `HistorySync`.
+- **Prévia de links**: o envio busca OpenGraph do site (pode falhar em páginas
+  com bloqueio/blur); desative em Aparência se quiser enviar só o texto.
+- **Ainda não implementado**: Status/Stories, Canais/Comunidades completos,
+  vídeo/chamadas em grupo, edição de perfil/contatos, seleção múltipla,
+  envio de localização/contato/GIF e restauração de backup.
 
 ## Aviso
 

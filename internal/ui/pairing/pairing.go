@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/davitostes/zapgo/internal/ui/anim"
 	"github.com/davitostes/zapgo/internal/wa"
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -25,13 +26,20 @@ type Screen struct {
 
 	mgr *wa.Manager
 
-	lastQR    string
-	lastError string
+	lastQR           string
+	lastError        string
+	phoneCodeVisible bool
+	phoneErrorActive bool
 }
 
 // New cria a tela de pareamento.
 func New(mgr *wa.Manager) *Screen {
 	s := &Screen{root: qt.NewQWidget2(), mgr: mgr}
+
+	card := qt.NewQFrame2()
+	card.SetObjectName(*qt.NewQAnyStringView3("loadingCard"))
+	card.SetMaximumWidth(500)
+	card.SetMinimumWidth(420)
 
 	title := qt.NewQLabel3("ZapGo")
 	title.SetObjectName(*qt.NewQAnyStringView3("title"))
@@ -44,7 +52,7 @@ func New(mgr *wa.Manager) *Screen {
 	s.qr = qt.NewQLabel3("Gerando QR…")
 	s.qr.SetObjectName(*qt.NewQAnyStringView3("qr"))
 	s.qr.SetAlignment(qt.AlignCenter)
-	s.qr.SetFixedSize2(340, 340)
+	s.qr.SetFixedSize2(344, 344)
 
 	s.hint = qt.NewQLabel3("Preparando a conexão…")
 	s.hint.SetObjectName(*qt.NewQAnyStringView3("hint"))
@@ -64,30 +72,35 @@ func New(mgr *wa.Manager) *Screen {
 	s.code.SetVisible(false)
 
 	s.phone = qt.NewQLineEdit2()
-	s.phone.SetPlaceholderText("+55 11 99999-9999")
+	s.phone.SetPlaceholderText("5511999999999")
 	s.phone.SetClearButtonEnabled(true)
+
+	cursor := qt.NewQCursor2(qt.PointingHandCursor)
+	defer cursor.Delete()
 
 	s.retry = qt.NewQPushButton3("Tentar novamente")
 	s.retry.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-	s.retry.SetFixedHeight(36)
+	s.retry.SetMinimumHeight(36)
+	s.retry.SetCursor(cursor)
 	s.retry.SetVisible(false)
 	s.retry.OnClicked(func() {
 		s.retry.SetVisible(false)
-		s.SetError("")
-		s.SetStatus("Reconectando…")
+		s.showError("", false)
+		s.hint.SetText("Reconectando…")
 		go func() { _ = s.mgr.StartPairing() }()
 	})
 
 	s.pair = qt.NewQPushButton3("Gerar código")
 	s.pair.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-	s.pair.SetFixedHeight(42)
+	s.pair.SetMinimumHeight(36)
+	s.pair.SetCursor(cursor)
 
 	s.pair.OnClicked(func() { s.startPairPhone() })
 	s.phone.OnReturnPressed(func() { s.startPairPhone() })
 
 	phoneRow := qt.NewQHBoxLayout2()
 	phoneRow.SetSpacing(8)
-	phoneRow.AddWidget(s.phone.QWidget)
+	phoneRow.AddWidget2(s.phone.QWidget, 1)
 	phoneRow.AddWidget(s.pair.QWidget)
 
 	note := qt.NewQLabel3(
@@ -98,15 +111,12 @@ func New(mgr *wa.Manager) *Screen {
 	note.SetWordWrap(true)
 	note.SetAlignment(qt.AlignCenter)
 
-	col := qt.NewQWidget2()
-	col.SetMaximumWidth(480)
 	layout := qt.NewQVBoxLayout2()
-	layout.SetContentsMargins(8, 8, 8, 8)
-	layout.SetSpacing(14)
-	layout.AddStretch()
+	layout.SetContentsMargins(32, 28, 32, 28)
+	layout.SetSpacing(12)
 	layout.AddWidget(title.QWidget)
 	layout.AddWidget(subtitle.QWidget)
-	layout.AddSpacing(8)
+	layout.AddSpacing(4)
 	layout.AddWidget3(s.qr.QWidget, 0, qt.AlignHCenter)
 	layout.AddWidget(s.hint.QWidget)
 	layout.AddWidget(s.err.QWidget)
@@ -116,13 +126,12 @@ func New(mgr *wa.Manager) *Screen {
 	layout.AddLayout(phoneRow.QLayout)
 	layout.AddSpacing(4)
 	layout.AddWidget(note.QWidget)
-	layout.AddStretch()
-	col.SetLayout(layout.QLayout)
+	card.SetLayout(layout.QLayout)
 
-	outer := qt.NewQHBoxLayout2()
-	outer.SetContentsMargins(32, 32, 32, 32)
+	outer := qt.NewQVBoxLayout2()
+	outer.SetContentsMargins(24, 24, 24, 24)
 	outer.AddStretch()
-	outer.AddWidget(col)
+	outer.AddWidget3(card.QWidget, 0, qt.AlignHCenter)
 	outer.AddStretch()
 	s.root.SetLayout(outer.QLayout)
 
@@ -132,13 +141,41 @@ func New(mgr *wa.Manager) *Screen {
 // Widget devolve o widget raiz.
 func (s *Screen) Widget() *qt.QWidget { return s.root }
 
-// SetStatus troca o texto de orientação.
+// Reset limpa o código/telefone/QR anterior ao desvincular a sessão.
+func (s *Screen) Reset() {
+	s.lastQR = ""
+	s.lastError = ""
+	s.phoneCodeVisible = false
+	s.phoneErrorActive = false
+	s.code.SetText("")
+	s.code.SetVisible(false)
+	s.phone.Clear()
+	s.err.SetVisible(false)
+	s.retry.SetVisible(false)
+	s.qr.Clear()
+	s.qr.SetText("Gerando QR…")
+	s.qr.SetAlignment(qt.AlignCenter)
+	s.hint.SetText("Preparando a conexão…")
+}
+
+// SetStatus troca o texto de orientação (sem sobrescrever instruções do código por telefone).
 func (s *Screen) SetStatus(text string) {
+	if s.phoneCodeVisible || s.phoneErrorActive {
+		return
+	}
 	s.hint.SetText(text)
 }
 
-// SetError mostra (ou esconde) a mensagem de erro.
+// SetError mostra (ou esconde) a mensagem de erro de conexão.
 func (s *Screen) SetError(text string) {
+	if strings.TrimSpace(text) == "" && s.phoneErrorActive {
+		return
+	}
+	s.phoneErrorActive = false
+	s.showError(text, true)
+}
+
+func (s *Screen) showError(text string, allowRetry bool) {
 	if text == s.lastError {
 		return
 	}
@@ -150,7 +187,7 @@ func (s *Screen) SetError(text string) {
 	}
 	s.err.SetText(text)
 	s.err.SetVisible(true)
-	s.retry.SetVisible(s.lastQR == "")
+	s.retry.SetVisible(allowRetry && s.lastQR == "")
 }
 
 // SetQR desenha o QR code; string vazia volta para o placeholder.
@@ -180,6 +217,7 @@ func (s *Screen) SetQR(code string) {
 	}
 
 	pixmap := qt.NewQPixmap()
+	defer pixmap.Delete()
 	if !pixmap.LoadFromDataWithData(png) {
 		s.qr.Clear()
 		s.qr.SetText("Não foi possível desenhar o QR")
@@ -187,17 +225,21 @@ func (s *Screen) SetQR(code string) {
 		return
 	}
 	s.qr.SetPixmap(pixmap)
+	anim.FadeIn(s.qr.QWidget, 0.35, anim.Base)
 }
 
 func (s *Screen) startPairPhone() {
 	phone := strings.TrimSpace(s.phone.Text())
 	if phone == "" {
-		s.SetError("Digite o número com DDI e DDD.")
+		s.phoneErrorActive = true
+		s.showError("Digite o número com DDI e DDD.", false)
 		return
 	}
 
 	s.pair.SetEnabled(false)
-	s.SetError("")
+	s.phoneErrorActive = false
+	s.phoneCodeVisible = false
+	s.showError("", false)
 	s.hint.SetText("Gerando código de pareamento…")
 
 	go func() {
@@ -209,10 +251,12 @@ func (s *Screen) startPairPhone() {
 		mainthread.Start(func() {
 			s.pair.SetEnabled(true)
 			if err != nil {
-				s.SetError(err.Error())
+				s.phoneErrorActive = true
+				s.showError(err.Error(), false)
 				s.hint.SetText("Confira o número e tente novamente.")
 				return
 			}
+			s.phoneCodeVisible = true
 			s.code.SetText(code)
 			s.code.SetVisible(true)
 			s.hint.SetText(

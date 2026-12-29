@@ -31,6 +31,9 @@ func (m *Manager) StartCall(ctx context.Context, chatJID string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	if jid.Server != types.DefaultUserServer || jid.User == "" {
+		return "", errors.New("chamadas só estão disponíveis para contatos com número")
+	}
 
 	call, err := cs.calls.Call(ctx, jid.User)
 	if err != nil {
@@ -59,10 +62,15 @@ func (m *Manager) RejectCall(callID string) error {
 	if call == nil {
 		return errors.New("chamada não encontrada")
 	}
+	if err := call.Reject(); err != nil {
+		return err
+	}
 	m.callMu.Lock()
-	m.callRejected[callID] = true
+	if !m.callAnswered[callID] {
+		m.callRejected[callID] = true
+	}
 	m.callMu.Unlock()
-	return call.Reject()
+	return nil
 }
 
 // HangupCall encerra a chamada.
@@ -85,6 +93,10 @@ func (m *Manager) registerCall(call *meowcaller.Call, direction, chatJID string)
 	}
 	id := call.ID()
 	started := time.Now()
+	media := "audio"
+	if call.IsVideo() {
+		media = "video"
+	}
 
 	m.callMu.Lock()
 	if m.calls == nil {
@@ -109,22 +121,23 @@ func (m *Manager) registerCall(call *meowcaller.Call, direction, chatJID string)
 		ID:        id,
 		PeerJID:   chatJID,
 		Direction: direction,
-		Media:     "audio",
+		Media:     media,
 		Status:    status,
 		StartedAt: started.UnixMilli(),
 	})
 
 	call.OnStateChange(func(phase meowcaller.CallPhase) {
+		// OnEnd é o emissor/gravador autoritativo do estado final.
+		if phase == meowcaller.CallPhaseEnded {
+			return
+		}
 		phaseName := callPhaseName(phase)
 		if phase == meowcaller.CallPhaseActive {
 			m.callMu.Lock()
 			m.callAnswered[id] = true
+			m.callStart[id] = time.Now()
 			m.callMu.Unlock()
 		}
-
-		m.callMu.Lock()
-		answered := m.callAnswered[id]
-		m.callMu.Unlock()
 
 		dbStatus := phaseName
 		if phase == meowcaller.CallPhaseActive {
@@ -134,12 +147,11 @@ func (m *Manager) registerCall(call *meowcaller.Call, direction, chatJID string)
 			ID:        id,
 			PeerJID:   chatJID,
 			Direction: direction,
-			Media:     "audio",
+			Media:     media,
 			Status:    dbStatus,
 			StartedAt: started.UnixMilli(),
 		})
 
-		_ = answered
 		m.emit(Event{
 			Type:       EventCallState,
 			CallID:     id,
@@ -156,20 +168,29 @@ func (m *Manager) registerCall(call *meowcaller.Call, direction, chatJID string)
 		m.callMu.Lock()
 		answered := m.callAnswered[id]
 		rejected := m.callRejected[id]
+		activeAt := m.callStart[id]
+		delete(m.calls, id)
+		delete(m.callChat, id)
+		delete(m.callAnswered, id)
+		delete(m.callRejected, id)
+		delete(m.callStart, id)
 		m.callMu.Unlock()
 
 		status := "missed"
 		switch {
-		case rejected:
-			status = "rejected"
 		case answered:
 			status = "ended"
+		case rejected:
+			status = "rejected"
 		case direction == "out":
 			status = "cancelled"
 		}
-		duration := ended.Sub(started).Milliseconds()
-		if !answered {
-			duration = 0
+		var duration int64
+		if answered && !activeAt.IsZero() {
+			duration = ended.Sub(activeAt).Milliseconds()
+			if duration < 0 {
+				duration = 0
+			}
 		}
 
 		_ = m.db.UpdateCall(id, status, ended.UnixMilli(), duration)

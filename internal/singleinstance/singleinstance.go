@@ -9,10 +9,14 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // NameFor gera um identificador estável por diretório de dados (um app por base).
 func NameFor(key string) string {
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(key))
 	return fmt.Sprintf("zapgo-%08x", hash.Sum32())
@@ -24,16 +28,20 @@ type Lock struct {
 	listener   net.Listener
 	socketPath string
 
-	mu     sync.RWMutex
-	notify func()
-	closed bool
+	mu      sync.RWMutex
+	notify  func()
+	pending bool
+	closed  bool
 }
 
 func runtimeDir() string {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" && filepath.IsAbs(dir) {
 		return dir
 	}
-	return os.TempDir()
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("zapgo-%d", os.Getuid()))
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.Chmod(dir, 0o700)
+	return dir
 }
 
 // Acquire tenta assumir a instância única. Se já existir outra rodando, tenta
@@ -72,12 +80,17 @@ func Acquire(name string) (*Lock, bool) {
 }
 
 func notifyExisting(socketPath string) {
-	conn, err := net.Dial("unix", socketPath)
-	if err != nil {
+	for attempt := 0; attempt < 3; attempt++ {
+		conn, err := net.DialTimeout("unix", socketPath, 2*time.Second)
+		if err != nil {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, _ = conn.Write([]byte("show\n"))
+		_ = conn.Close()
 		return
 	}
-	defer conn.Close()
-	_, _ = conn.Write([]byte("show\n"))
 }
 
 func (l *Lock) accept() {
@@ -86,15 +99,19 @@ func (l *Lock) accept() {
 		if err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		buf := make([]byte, 16)
 		n, _ := conn.Read(buf)
 		_ = conn.Close()
 		if n == 0 {
 			continue
 		}
-		l.mu.RLock()
+		l.mu.Lock()
 		cb := l.notify
-		l.mu.RUnlock()
+		if cb == nil {
+			l.pending = true
+		}
+		l.mu.Unlock()
 		if cb != nil {
 			cb()
 		}
@@ -108,7 +125,12 @@ func (l *Lock) SetNotify(fn func()) {
 	}
 	l.mu.Lock()
 	l.notify = fn
+	fire := l.pending && fn != nil
+	l.pending = false
 	l.mu.Unlock()
+	if fire {
+		fn()
+	}
 }
 
 // Close libera o lock e o socket.

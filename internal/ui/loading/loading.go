@@ -2,6 +2,9 @@
 package loading
 
 import (
+	"strings"
+
+	"github.com/davitostes/zapgo/internal/ui/anim"
 	"github.com/davitostes/zapgo/internal/ui/icons"
 	"github.com/davitostes/zapgo/internal/ui/theme"
 	qt "github.com/mappu/miqt/qt6"
@@ -33,14 +36,15 @@ func New() *Screen {
 	s.icon.SetFixedSize2(72, 72)
 	s.icon.SetAlignment(qt.AlignCenter)
 	if icon := icons.App(); icon != nil {
-		s.icon.SetPixmap(icon.Pixmap2(72, 72))
+		pix := icon.Pixmap2(72, 72)
+		s.icon.SetPixmap(pix)
 	}
 
 	title := qt.NewQLabel3("ZapGo")
 	title.SetObjectName(*qt.NewQAnyStringView3("loadingTitle"))
 	title.SetAlignment(qt.AlignCenter)
 
-	subtitle := qt.NewQLabel3("WhatsApp desktop")
+	subtitle := qt.NewQLabel3("WhatsApp para Linux")
 	subtitle.SetObjectName(*qt.NewQAnyStringView3("hint"))
 	subtitle.SetAlignment(qt.AlignCenter)
 
@@ -59,7 +63,10 @@ func New() *Screen {
 
 	s.retry = qt.NewQPushButton3("Tentar novamente")
 	s.retry.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-	s.retry.SetFixedHeight(36)
+	s.retry.SetMinimumHeight(36)
+	cursor := qt.NewQCursor2(qt.PointingHandCursor)
+	s.retry.SetCursor(cursor)
+	cursor.Delete()
 	s.retry.SetVisible(false)
 	s.retry.OnClicked(func() {
 		s.err.SetVisible(false)
@@ -105,6 +112,18 @@ func (s *Screen) Widget() *qt.QWidget { return s.root }
 // SetOnRetry registra a ação do botão de tentar novamente.
 func (s *Screen) SetOnRetry(fn func()) { s.onRetry = fn }
 
+// SetActive liga/desliga a animação do spinner quando a tela sai de cena.
+func (s *Screen) SetActive(active bool) {
+	if s.spinner == nil {
+		return
+	}
+	if active && anim.Enabled() {
+		s.spinner.timer.Start(60)
+	} else {
+		s.spinner.timer.Stop()
+	}
+}
+
 // SetState atualiza os textos da tela.
 func (s *Screen) SetState(status, errMsg, phone string) {
 	if status == "" {
@@ -119,6 +138,7 @@ func (s *Screen) SetState(status, errMsg, phone string) {
 		s.err.SetVisible(false)
 		s.retry.SetVisible(false)
 	}
+	phone = strings.TrimSpace(strings.TrimPrefix(phone, "+"))
 	if phone != "" {
 		s.account.SetText("Sessão vinculada · +" + phone)
 	} else {
@@ -135,7 +155,6 @@ type spinner struct {
 func newSpinner() *spinner {
 	w := qt.NewQWidget2()
 	w.SetFixedSize2(46, 46)
-	w.SetStyleSheet("background: transparent;")
 
 	s := &spinner{widget: w}
 	w.OnPaintEvent(func(super func(event *qt.QPaintEvent), event *qt.QPaintEvent) {
@@ -145,10 +164,16 @@ func newSpinner() *spinner {
 	s.timer = qt.NewQTimer2(w.QObject)
 	s.timer.SetInterval(60)
 	s.timer.OnTimeout(func() {
+		if !anim.Enabled() {
+			s.timer.Stop()
+			return
+		}
 		s.angle = (s.angle + 30) % 360
 		w.Update()
 	})
-	s.timer.Start(60)
+	if anim.Enabled() {
+		s.timer.Start(60)
+	}
 
 	return s
 }
@@ -158,20 +183,28 @@ func (s *spinner) Widget() *qt.QWidget { return s.widget }
 func (s *spinner) paint() {
 	t := theme.Current()
 	rect := qt.NewQRectF4(5, 5, 36, 36)
+	defer rect.Delete()
 
 	painter := qt.NewQPainter2(s.widget.QPaintDevice)
+	defer painter.Delete()
 	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
 
-	track := qt.NewQPen3(qt.NewQColor6(t.Border))
+	borderColor := qt.NewQColor6(t.Border)
+	track := qt.NewQPen3(borderColor)
 	track.SetWidthF(3)
 	painter.SetPenWithPen(track)
 	painter.DrawEllipse(rect)
+	track.Delete()
+	borderColor.Delete()
 
-	arc := qt.NewQPen3(qt.NewQColor6(t.Accent))
+	accentColor := qt.NewQColor6(t.Accent)
+	arc := qt.NewQPen3(accentColor)
 	arc.SetWidthF(3)
 	arc.SetCapStyle(qt.RoundCap)
 	painter.SetPenWithPen(arc)
 	painter.DrawArc(rect, s.angle*16, 270*16)
+	arc.Delete()
+	accentColor.Delete()
 
 	painter.End()
 }

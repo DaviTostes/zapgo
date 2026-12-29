@@ -82,27 +82,46 @@ func (d *DB) GetMedia(messageID string) (Media, error) {
 	return m, nil
 }
 
-// SetMediaThumb registra o caminho da miniatura.
+// SetMediaThumb registra o caminho da miniatura e atualiza o preview da conversa.
 func (d *DB) SetMediaThumb(messageID, thumbPath string) error {
 	if thumbPath == "" {
 		return nil
 	}
-	_, err := d.sql.Exec(
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(
 		`UPDATE message_media SET thumb_path = ? WHERE message_id = ?`,
 		thumbPath, messageID,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`UPDATE chats SET preview_thumb = ? WHERE last_message_id = ?`,
+		thumbPath, messageID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetMediaDownloaded marca a mídia como baixada e registra os caminhos.
 func (d *DB) SetMediaDownloaded(messageID, path, thumbPath string) error {
-	_, err := d.sql.Exec(`
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
 		UPDATE message_media SET downloaded = 1, path = ?,
 			thumb_path = CASE WHEN ? <> '' THEN ? ELSE thumb_path END
 		WHERE message_id = ?`,
 		path, thumbPath, thumbPath, messageID,
-	)
-	if err != nil {
+	); err != nil {
 		return err
 	}
 	// Mantém a miniatura da lista de conversas atualizada.
@@ -111,11 +130,13 @@ func (d *DB) SetMediaDownloaded(messageID, path, thumbPath string) error {
 		preview = path
 	}
 	if preview != "" {
-		_, _ = d.sql.Exec(
+		if _, err := tx.Exec(
 			`UPDATE chats SET preview_thumb = ? WHERE last_message_id = ?`, preview, messageID,
-		)
+		); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // UpdateMediaDirectPath atualiza o caminho direto após um media retry.
@@ -133,41 +154,48 @@ func (d *DB) MediaForMessages(ids []string) (map[string]Media, error) {
 	if len(ids) == 0 {
 		return result, nil
 	}
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := d.sql.Query(`
-		SELECT message_id, mime, file_name, size, width, height, duration_ms,
-		       path, thumb_path, downloaded, media_key, direct_path,
-		       file_sha256, file_enc_sha256, media_type, waveform, title, is_animated
-		FROM message_media WHERE message_id IN (`+placeholders(len(ids))+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var m Media
-		var downloaded, animated int
-		var mime, fileName, path, thumbPath, directPath, mediaType, title sql.NullString
-		if err := rows.Scan(
-			&m.MessageID, &mime, &fileName, &m.Size, &m.Width, &m.Height, &m.DurationMs,
-			&path, &thumbPath, &downloaded, &m.MediaKey, &directPath,
-			&m.FileSHA256, &m.FileEncSHA256, &mediaType, &m.Waveform, &title, &animated,
-		); err != nil {
+	for start := 0; start < len(ids); start += sqlChunkSize {
+		chunk := ids[start:min(start+sqlChunkSize, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := d.sql.Query(`
+			SELECT message_id, mime, file_name, size, width, height, duration_ms,
+			       path, thumb_path, downloaded, media_key, direct_path,
+			       file_sha256, file_enc_sha256, media_type, waveform, title, is_animated
+			FROM message_media WHERE message_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
 			return nil, err
 		}
-		m.Mime = mime.String
-		m.FileName = fileName.String
-		m.Path = path.String
-		m.ThumbPath = thumbPath.String
-		m.DirectPath = directPath.String
-		m.MediaType = mediaType.String
-		m.Title = title.String
-		m.Downloaded = downloaded != 0
-		m.IsAnimated = animated != 0
-		result[m.MessageID] = m
+		for rows.Next() {
+			var m Media
+			var downloaded, animated int
+			var mime, fileName, path, thumbPath, directPath, mediaType, title sql.NullString
+			if err := rows.Scan(
+				&m.MessageID, &mime, &fileName, &m.Size, &m.Width, &m.Height, &m.DurationMs,
+				&path, &thumbPath, &downloaded, &m.MediaKey, &directPath,
+				&m.FileSHA256, &m.FileEncSHA256, &mediaType, &m.Waveform, &title, &animated,
+			); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			m.Mime = mime.String
+			m.FileName = fileName.String
+			m.Path = path.String
+			m.ThumbPath = thumbPath.String
+			m.DirectPath = directPath.String
+			m.MediaType = mediaType.String
+			m.Title = title.String
+			m.Downloaded = downloaded != 0
+			m.IsAnimated = animated != 0
+			result[m.MessageID] = m
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
-	return result, rows.Err()
+	return result, nil
 }

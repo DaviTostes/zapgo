@@ -24,19 +24,27 @@ type DB struct {
 	sql *sql.DB
 }
 
+func sqliteURI(path string) string {
+	r := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+	return "file:" + r.Replace(path)
+}
+
 // Open abre (ou cria) o banco do app e aplica as migrations pendentes.
 func Open(path string) (*DB, error) {
 	dsn := fmt.Sprintf(
-		"file:%s?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL",
-		path,
+		"%s?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=8000&_synchronous=NORMAL"+
+			"&_cache_size=-2000&_mmap_size=0&_txlock=immediate",
+		sqliteURI(path),
 	)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("abrir banco %s: %w", path, err)
 	}
-	// Escritor único: simplifica a concorrência e evita SQLITE_BUSY.
-	db.SetMaxOpenConns(1)
+	// Pool enxuto (2 conexões, 1 ociosa) evita multiplicar page-caches SQLite na RAM;
+	// o page cache do kernel Linux mantém leituras rápidas sem inflar o RSS do processo.
+	db.SetMaxOpenConns(2)
 	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(30 * time.Second)
 
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
@@ -62,6 +70,14 @@ func (d *DB) Close() error {
 // SQL expõe o *sql.DB para os repositórios.
 func (d *DB) SQL() *sql.DB { return d.sql }
 
+// ShrinkMemory libera páginas ociosas do cache interno do SQLite.
+func (d *DB) ShrinkMemory() {
+	if d == nil || d.sql == nil {
+		return
+	}
+	_, _ = d.sql.Exec(`PRAGMA shrink_memory`)
+}
+
 func (d *DB) migrate() error {
 	if _, err := d.sql.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -75,7 +91,14 @@ func (d *DB) migrate() error {
 	if err != nil {
 		return fmt.Errorf("listar migrations: %w", err)
 	}
-	sort.Strings(names)
+	sort.Slice(names, func(i, j int) bool {
+		vi, ei := migrationVersion(names[i])
+		vj, ej := migrationVersion(names[j])
+		if ei == nil && ej == nil && vi != vj {
+			return vi < vj
+		}
+		return names[i] < names[j]
+	})
 
 	for _, name := range names {
 		version, err := migrationVersion(name)

@@ -3,11 +3,13 @@ module github.com/davitostes/zapgo
 go 1.27.4
 
 require (
+	github.com/godbus/dbus/v5 v5.1.0
 	github.com/mappu/miqt v0.15.0
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/polymorfa/hypermeow v0.0.0-20261112193137-7ced3258db46
 	github.com/purpshell/meowcaller v0.0.0-20260906234207-c48c3e2a243c
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -34,5 +36,4 @@ require (
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )

@@ -40,7 +40,7 @@ func planFor(path string, voice bool) mediaPlan {
 	case ".png":
 		return mediaPlan{kind: "image", mime: "image/png", mediaType: whatsmeow.MediaImage, ext: "png"}
 	case ".webp":
-		return mediaPlan{kind: "image", mime: "image/webp", mediaType: whatsmeow.MediaImage, ext: "webp"}
+		return mediaPlan{kind: "sticker", mime: "image/webp", mediaType: whatsmeow.MediaImage, ext: "webp"}
 	case ".gif":
 		return mediaPlan{kind: "image", mime: "image/gif", mediaType: whatsmeow.MediaImage, ext: "gif"}
 	case ".mp4", ".m4v":
@@ -70,6 +70,11 @@ func planFor(path string, voice bool) mediaPlan {
 
 // SendMedia envia um arquivo (imagem, vídeo, áudio, voz ou documento).
 func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption string, voice bool) (store.Message, error) {
+	return m.SendMediaQuoted(ctx, chatJID, filePath, caption, "", voice)
+}
+
+// SendMediaQuoted envia um arquivo podendo citar (responder) outra mensagem.
+func (m *Manager) SendMediaQuoted(ctx context.Context, chatJID, filePath, caption, quotedID string, voice bool) (store.Message, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return store.Message{}, fmt.Errorf("abrir arquivo: %w", err)
@@ -94,7 +99,7 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 	ext := strings.ToLower(filepath.Ext(sendPath))
 	switch {
 	case plan.kind == "video" && ext != ".mp4" && ext != ".m4v":
-		converted, err := convertVideo(sendPath)
+		converted, err := convertVideo(ctx, sendPath)
 		if err != nil {
 			return store.Message{}, err
 		}
@@ -103,7 +108,7 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 		plan.mime = "video/mp4"
 		plan.ext = "mp4"
 	case plan.kind == "audio" && ext == ".wav" && !voice:
-		converted, err := convertAudio(sendPath)
+		converted, err := convertAudio(ctx, sendPath)
 		if err != nil {
 			return store.Message{}, err
 		}
@@ -111,6 +116,10 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 		sendPath = converted
 		plan.mime = "audio/ogg"
 		plan.ext = "ogg"
+	}
+
+	if sendInfo, statErr := os.Stat(sendPath); statErr == nil && sendInfo.Size() > maxUploadSize {
+		return store.Message{}, errors.New("arquivo convertido excede 100 MB")
 	}
 
 	data, err := os.ReadFile(sendPath)
@@ -138,13 +147,13 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 	width, height := 0, 0
 	seconds := 0
 	if plan.kind == "image" || plan.kind == "video" {
-		width, height = probeDimensions(sendPath)
+		width, height = probeDimensions(ctx, sendPath)
 	}
 	if plan.kind == "video" || plan.kind == "audio" || plan.kind == "voice" {
-		seconds = int(probeDuration(sendPath).Seconds())
-	}
-	if seconds <= 0 {
-		seconds = 1
+		seconds = int(probeDuration(ctx, sendPath).Seconds())
+		if seconds <= 0 {
+			seconds = 1
+		}
 	}
 
 	fileName := filepath.Base(filePath)
@@ -156,18 +165,37 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 	var thumb []byte
 	var thumbPath string
 	if plan.kind == "image" || plan.kind == "video" {
-		if candidate, err := os.CreateTemp("", "zapgo-thumb-*.jpg"); err == nil {
-			candidatePath := candidate.Name()
-			_ = candidate.Close()
-			_ = os.Remove(candidatePath)
+		if tmpDir, err := os.MkdirTemp("", "zapgo-thumb-*"); err == nil {
+			candidatePath := filepath.Join(tmpDir, "thumb.jpg")
 			if err := makeThumb(sendPath, candidatePath); err == nil {
 				thumb, _ = os.ReadFile(candidatePath)
 			}
-			_ = os.Remove(candidatePath)
+			_ = os.RemoveAll(tmpDir)
 		}
 	}
 
-	outgoing := buildOutgoingMessage(plan, up, caption, fileName, len(data), width, height, seconds, thumb)
+	animated := false
+	if plan.kind == "sticker" {
+		animated = isAnimatedStickerData(data)
+		width, height = probeDimensions(ctx, sendPath)
+		if width <= 0 || height <= 0 {
+			width, height = 512, 512
+		}
+	}
+
+	var quotedMessage store.Message
+	var ctxInfo *waE2E.ContextInfo
+	if quotedID != "" {
+		if quoted, qErr := m.db.GetMessage(quotedID); qErr == nil {
+			quotedMessage = quoted
+			ctxInfo = &waE2E.ContextInfo{StanzaID: proto.String(quotedID)}
+			if strings.HasSuffix(chatJID, "@g.us") && quoted.SenderJID != "" {
+				ctxInfo.Participant = proto.String(quoted.SenderJID)
+			}
+		}
+	}
+
+	outgoing := buildOutgoingMessage(plan, up, caption, fileName, len(data), width, height, seconds, thumb, animated, ctxInfo)
 
 	resp, err := cs.client.SendMessage(ctx, jid, outgoing)
 	if err != nil {
@@ -184,17 +212,12 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 	}
 
 	localPath := m.mediaFilePath(messageID, plan.ext)
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
-		return store.Message{}, err
-	}
-	if err := os.WriteFile(localPath, data, 0o600); err != nil {
+	if err := writeFileAtomic(localPath, data, 0o600); err != nil {
 		return store.Message{}, err
 	}
 	if len(thumb) > 0 {
 		thumbPath = m.thumbPath(messageID, "jpg")
-		if err := os.MkdirAll(filepath.Dir(thumbPath), 0o700); err == nil {
-			_ = os.WriteFile(thumbPath, thumb, 0o600)
-		}
+		_ = writeFileAtomic(thumbPath, thumb, 0o600)
 	}
 
 	senderJID := ""
@@ -203,15 +226,20 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 	}
 
 	msg := store.Message{
-		ID:        messageID,
-		ChatJID:   chatJID,
-		SenderJID: senderJID,
-		FromMe:    true,
-		Timestamp: ts.UnixMilli(),
-		Kind:      plan.kind,
-		Caption:   caption,
-		Status:    "sent",
-		ReadLocal: true,
+		ID:           messageID,
+		ChatJID:      chatJID,
+		SenderJID:    senderJID,
+		FromMe:       true,
+		Timestamp:    ts.UnixMilli(),
+		Kind:         plan.kind,
+		Caption:      caption,
+		QuotedID:     quotedID,
+		QuotedText:   quotedMessage.Content(),
+		QuotedKind:   quotedMessage.Kind,
+		QuotedSender: quotedSenderName(quotedMessage),
+		QuotedFromMe: quotedMessage.FromMe,
+		Status:       "sent",
+		ReadLocal:    true,
 	}
 
 	media := store.Media{
@@ -231,13 +259,22 @@ func (m *Manager) SendMedia(ctx context.Context, chatJID, filePath, caption stri
 		FileSHA256:    up.FileSHA256,
 		FileEncSHA256: up.FileEncSHA256,
 		MediaType:     string(plan.mediaType),
+		IsAnimated:    animated,
 	}
 
 	inserted, err := m.db.InsertMessage(msg)
 	if err != nil {
+		_ = os.Remove(localPath)
+		if thumbPath != "" {
+			_ = os.Remove(thumbPath)
+		}
 		return store.Message{}, err
 	}
 	if !inserted {
+		_ = os.Remove(localPath)
+		if thumbPath != "" {
+			_ = os.Remove(thumbPath)
+		}
 		return msg, nil
 	}
 	if err := m.db.UpsertMedia(media); err != nil {
@@ -258,6 +295,8 @@ func buildOutgoingMessage(
 	caption, fileName string,
 	length, width, height, seconds int,
 	thumb []byte,
+	animated bool,
+	ctxInfo *waE2E.ContextInfo,
 ) *waE2E.Message {
 	fileLength := proto.Uint64(uint64(length))
 	url := proto.String(up.URL)
@@ -272,7 +311,7 @@ func buildOutgoingMessage(
 			FileSHA256: up.FileSHA256, FileEncSHA256: up.FileEncSHA256,
 			FileLength: fileLength, Mimetype: mimeType, Caption: captionPtr,
 			Width: proto.Uint32(uint32(width)), Height: proto.Uint32(uint32(height)),
-			JPEGThumbnail: thumb,
+			JPEGThumbnail: thumb, ContextInfo: ctxInfo,
 		}}
 
 	case "video":
@@ -282,6 +321,18 @@ func buildOutgoingMessage(
 			FileLength: fileLength, Mimetype: mimeType, Caption: captionPtr,
 			Width: proto.Uint32(uint32(width)), Height: proto.Uint32(uint32(height)),
 			Seconds: proto.Uint32(uint32(seconds)), JPEGThumbnail: thumb,
+			ContextInfo: ctxInfo,
+		}}
+
+	case "sticker":
+		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+			URL: url, DirectPath: directPath, MediaKey: up.MediaKey,
+			FileSHA256: up.FileSHA256, FileEncSHA256: up.FileEncSHA256,
+			FileLength: fileLength, Mimetype: mimeType,
+			Width:       proto.Uint32(uint32(width)),
+			Height:      proto.Uint32(uint32(height)),
+			IsAnimated:  proto.Bool(animated),
+			ContextInfo: ctxInfo,
 		}}
 
 	case "voice", "audio":
@@ -289,8 +340,9 @@ func buildOutgoingMessage(
 			URL: url, DirectPath: directPath, MediaKey: up.MediaKey,
 			FileSHA256: up.FileSHA256, FileEncSHA256: up.FileEncSHA256,
 			FileLength: fileLength, Mimetype: mimeType,
-			Seconds: proto.Uint32(uint32(seconds)),
-			PTT:     proto.Bool(plan.kind == "voice"),
+			Seconds:     proto.Uint32(uint32(seconds)),
+			PTT:         proto.Bool(plan.kind == "voice"),
+			ContextInfo: ctxInfo,
 		}}
 
 	default:
@@ -298,15 +350,18 @@ func buildOutgoingMessage(
 			URL: url, DirectPath: directPath, MediaKey: up.MediaKey,
 			FileSHA256: up.FileSHA256, FileEncSHA256: up.FileEncSHA256,
 			FileLength: fileLength, Mimetype: mimeType, Caption: captionPtr,
-			FileName: proto.String(fileName),
-			Title:    proto.String(strings.TrimSuffix(fileName, filepath.Ext(fileName))),
+			FileName:    proto.String(fileName),
+			Title:       proto.String(strings.TrimSuffix(fileName, filepath.Ext(fileName))),
+			ContextInfo: ctxInfo,
 		}}
 	}
 }
 
-func probeDuration(path string) time.Duration {
-	out, err := exec.Command(
-		"ffprobe", "-v", "error", "-show_entries", "format=duration",
+func probeDuration(parentCtx context.Context, path string) time.Duration {
+	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(
+		ctx, "ffprobe", "-v", "error", "-show_entries", "format=duration",
 		"-of", "default=nw=1:nk=1", path,
 	).Output()
 	if err != nil {
@@ -319,9 +374,11 @@ func probeDuration(path string) time.Duration {
 	return time.Duration(seconds * float64(time.Second))
 }
 
-func probeDimensions(path string) (int, int) {
-	out, err := exec.Command(
-		"ffprobe", "-v", "error", "-select_streams", "v:0",
+func probeDimensions(parentCtx context.Context, path string) (int, int) {
+	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(
+		ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height", "-of", "default=nw=1:nk=1", path,
 	).Output()
 	if err != nil {
@@ -336,7 +393,7 @@ func probeDimensions(path string) (int, int) {
 	return width, height
 }
 
-func convertVideo(input string) (string, error) {
+func convertVideo(parentCtx context.Context, input string) (string, error) {
 	out, err := os.CreateTemp("", "zapgo-video-*.mp4")
 	if err != nil {
 		return "", err
@@ -344,7 +401,7 @@ func convertVideo(input string) (string, error) {
 	path := out.Name()
 	_ = out.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(
 		ctx, "ffmpeg", "-y", "-i", input,
@@ -359,7 +416,7 @@ func convertVideo(input string) (string, error) {
 	return path, nil
 }
 
-func convertAudio(input string) (string, error) {
+func convertAudio(parentCtx context.Context, input string) (string, error) {
 	out, err := os.CreateTemp("", "zapgo-audio-*.ogg")
 	if err != nil {
 		return "", err
@@ -367,7 +424,7 @@ func convertAudio(input string) (string, error) {
 	path := out.Name()
 	_ = out.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(
 		ctx, "ffmpeg", "-y", "-i", input,

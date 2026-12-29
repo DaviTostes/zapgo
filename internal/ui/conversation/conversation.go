@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/davitostes/zapgo/internal/memtrim"
 	"github.com/davitostes/zapgo/internal/store"
+	"github.com/davitostes/zapgo/internal/ui/anim"
 	"github.com/davitostes/zapgo/internal/ui/avatars"
 	"github.com/davitostes/zapgo/internal/ui/groupview"
 	"github.com/davitostes/zapgo/internal/ui/icons"
@@ -41,32 +43,38 @@ type Screen struct {
 	layout    *qt.QVBoxLayout
 	moreBtn   *qt.QPushButton
 
-	input  *qt.QLineEdit
+	input  *qt.QPlainTextEdit
 	attach *qt.QToolButton
 	emoji  *qt.QToolButton
-	image  *qt.QToolButton
 	record *qt.QToolButton
 	send   *qt.QToolButton
 
-	replyTo *store.Message
-	editTo  *store.Message
+	replyTo       *store.Message
+	editTo        *store.Message
+	savedDraft    string
+	hasSavedDraft bool
 
 	banner      *qt.QFrame
 	bannerIcon  *qt.QLabel
 	bannerTitle *qt.QLabel
 	bannerText  *qt.QLabel
+	cancelMode  *qt.QToolButton
 	chatMenuBtn *qt.QToolButton
 	callBtn     *qt.QToolButton
 	searchBtn   *qt.QToolButton
 
-	onSearchChat func(string)
-	onCall       func(string)
+	onSearchChat  func(string)
+	onStarredChat func(string)
+	onCall        func(string)
+	onOpenChat    func(store.Chat)
 
-	player      *multimedia.QMediaPlayer
-	audioOut    *multimedia.QAudioOutput
-	activeAudio *bubble
+	player          *multimedia.QMediaPlayer
+	audioOut        *multimedia.QAudioOutput
+	activeAudio     *bubble
+	pendingSeekFrac float64
 
 	recorder      *voiceRecorder
+	recordChatJID string
 	recordSeconds int
 	recordTimer   *qt.QTimer
 
@@ -77,45 +85,126 @@ type Screen struct {
 	mediaCache    map[string]store.Media
 	reactionCache map[string][]store.Reaction
 	mentionCache  map[string][]string
+	shownSigs     map[string]bool
+	pendingSends  map[string]string
+	pendingSentAt map[string]int64
 	oldestTS      int64
 	oldestID      string
 
 	presenceOnline bool
 	lastSeen       int64
 	typing         bool
+	recordingAudio bool
 	typingSender   string
 
-	typingClear *qt.QTimer
-	typingStop  *qt.QTimer
-	noticeTimer *qt.QTimer
-	notice      string
-	connected   bool
+	typingClear  *qt.QTimer
+	typingStop   *qt.QTimer
+	typingBubble *qt.QFrame
+	typingWrap   *qt.QWidget
+	typingDots   *typingIndicator
+	typingWho    *qt.QLabel
+	noticeTimer  *qt.QTimer
+	notice       string
+	connected    bool
+	typingSent   time.Time
+	fillingInput bool
+	silentLoad   bool
+	composerAnim *qt.QVariantAnimation
 
-	scrollBar      *qt.QScrollBar
-	stickToBottom  bool
-	suppressScroll bool
+	scrollBar         *qt.QScrollBar
+	stickToBottom     bool
+	suppressScroll    bool
+	autoScrollingDown bool
 
 	wallpaper        *qt.QPixmap
 	wallpaperScaled  *qt.QPixmap
 	wallpaperScaledW int
 	wallpaperScaledH int
+	wallpaperSmooth  bool
+	wallpaperTimer   *qt.QTimer
 	wallpaperPath    string
 	wallpaperOverlay int
-	lastDate         string
-	lastSender       string
-	lastMsgTS        int64
 
-	styleIn       string
-	styleOut      string
-	styleSticker  string
-	scrollTimer   *qt.QTimer
-	scrollTicks   int
-	jumpTimer     *qt.QTimer
-	jumpTarget    *bubble
-	loadTimer     *qt.QTimer
-	loadBeforeMax int
-	loadTicks     int
-	downBtn       *qt.QToolButton
+	openGen         int
+	loadingInitial  bool
+	animsActive     bool
+	firstDateLabel  string
+	firstDateWidget *qt.QWidget
+	lastDate        string
+	lastSender      string
+	lastMsgTS       int64
+	unreadDividerID string
+	unreadCount     int
+	unreadWidget    *qt.QWidget
+
+	scrollTimer      *qt.QTimer
+	jumpTimer        *qt.QTimer
+	jumpTarget       *bubble
+	loadChunk        *qt.QTimer
+	loadQueue        []store.Message
+	loadInsertAt     int
+	loadOldestTS     int64
+	loadOldestID     string
+	loadPageMore     bool
+	loadDate         string
+	loadFirstDate    string
+	loadFirstWidget  *qt.QWidget
+	loadSender       string
+	loadSenderTS     int64
+	loadingOlder     bool
+	lastAutoLoad     time.Time
+	pendingJumpID    string
+	jumpPages        int
+	downBtn          *qt.QToolButton
+	downShown        bool
+	downGen          int
+	toast            *qt.QLabel
+	toastTimer       *qt.QTimer
+	toastGen         int
+	composerWrap     *qt.QWidget
+	composerTimer    *qt.QTimer
+	placeTimer       *qt.QTimer
+	resizeTimer      *qt.QTimer
+	lastViewportW    int
+	shareOverlay     *qt.QWidget
+	sharePanel       *qt.QFrame
+	shareGen         int
+	stickersRefresh  func()
+	stickersTimer    *qt.QTimer
+	shareIsReaction  bool
+	reactionBubbleID string
+	mentionPopup     *qt.QListWidget
+	mentionPeople    []store.Participant
+	mentionFor       string
+	animTimer        *qt.QTimer
+
+	selectMode        bool
+	selected          map[string]bool
+	selectionWrap     *qt.QWidget
+	selectCloseBtn    *qt.QToolButton
+	selectCountLbl    *qt.QLabel
+	selectCopyBtn     *qt.QPushButton
+	selectForwardBtn  *qt.QPushButton
+	selectStarBtn     *qt.QPushButton
+	selectDeleteBtn   *qt.QPushButton
+	longPressTimer    *qt.QTimer
+	longPressBubble   *bubble
+	longPressStartX   int
+	longPressStartY   int
+	dragSelecting     bool
+	dragSelectValue   bool
+	dragMoved         bool
+	dragStartX        int
+	dragStartY        int
+	dragAnchorID      string
+	dragBaseSelected  map[string]bool
+	dragViewportX     int
+	dragViewportY     int
+	dragScrollTimer   *qt.QTimer
+	suppressNextClick bool
+	selectEscSC       *qt.QShortcut
+	selectCopySC      *qt.QShortcut
+	selectDelSC       *qt.QShortcut
 }
 
 // New monta o painel.
@@ -128,15 +217,32 @@ func New(mgr *wa.Manager) *Screen {
 		mediaCache:    map[string]store.Media{},
 		reactionCache: map[string][]store.Reaction{},
 		mentionCache:  map[string][]string{},
+		shownSigs:     map[string]bool{},
+		pendingSends:  map[string]string{},
+		pendingSentAt: map[string]int64{},
+		selected:      map[string]bool{},
+		animsActive:   true,
 	}
 
 	placeholder := qt.NewQWidget2()
-	placeholderLabel := qt.NewQLabel3("Selecione uma conversa para começar")
-	placeholderLabel.SetObjectName(*qt.NewQAnyStringView3("emptyState"))
-	placeholderLabel.SetAlignment(qt.AlignCenter)
+	emptyIcon := qt.NewQLabel3("")
+	emptyIcon.SetAlignment(qt.AlignCenter)
+	if ic := icons.Asset("zapgo"); ic != nil {
+		emptyIcon.SetPixmap(ic.Pixmap2(72, 72))
+	}
+	emptyTitle := qt.NewQLabel3("Selecione uma conversa")
+	emptyTitle.SetObjectName(*qt.NewQAnyStringView3("emptyTitle"))
+	emptyTitle.SetAlignment(qt.AlignCenter)
+	emptyHint := qt.NewQLabel3("Ctrl+K busca mensagens · botão direito fixa, silencia ou arquiva")
+	emptyHint.SetObjectName(*qt.NewQAnyStringView3("emptyState"))
+	emptyHint.SetAlignment(qt.AlignCenter)
+	emptyHint.SetWordWrap(true)
 	phLayout := qt.NewQVBoxLayout2()
 	phLayout.AddStretch()
-	phLayout.AddWidget(placeholderLabel.QWidget)
+	phLayout.AddWidget3(emptyIcon.QWidget, 0, qt.AlignHCenter)
+	phLayout.AddSpacing(8)
+	phLayout.AddWidget(emptyTitle.QWidget)
+	phLayout.AddWidget(emptyHint.QWidget)
 	phLayout.AddStretch()
 	placeholder.SetLayout(phLayout.QLayout)
 
@@ -156,12 +262,20 @@ func New(mgr *wa.Manager) *Screen {
 	s.typingClear.SetSingleShot(true)
 	s.typingClear.OnTimeout(func() {
 		s.typing = false
+		s.recordingAudio = false
+		if s.typingDots != nil {
+			s.typingDots.Stop()
+		}
+		if s.typingWrap != nil {
+			anim.FadeOut(s.typingWrap, 100, true, nil)
+		}
 		s.refreshStatus()
 	})
 
 	s.typingStop = qt.NewQTimer2(s.root.QObject)
 	s.typingStop.SetSingleShot(true)
 	s.typingStop.OnTimeout(func() {
+		s.typingSent = time.Time{}
 		if s.chat.JID != "" {
 			s.mgr.SendTyping(context.Background(), s.chat.JID, false)
 		}
@@ -178,71 +292,148 @@ func New(mgr *wa.Manager) *Screen {
 	s.recordTimer.SetInterval(1000)
 	s.recordTimer.OnTimeout(func() {
 		s.recordSeconds++
-		s.record.SetToolTip(fmt.Sprintf("Parar gravação (%d:%02d)", s.recordSeconds/60, s.recordSeconds%60))
+		s.record.SetToolTip(fmt.Sprintf("Parar e enviar (%d:%02d) · Esc cancela", s.recordSeconds/60, s.recordSeconds%60))
 		s.refreshStatus()
 	})
 
 	s.scrollTimer = qt.NewQTimer2(s.root.QObject)
-	s.scrollTimer.SetInterval(45)
-	s.scrollTimer.SetSingleShot(false)
+	s.scrollTimer.SetInterval(0)
+	s.scrollTimer.SetSingleShot(true)
 	s.scrollTimer.OnTimeout(func() {
-		if !s.stickToBottom || s.scrollTicks <= 0 {
-			s.scrollTimer.Stop()
-			return
+		if s.stickToBottom {
+			s.jumpToBottom()
 		}
-		s.jumpToBottom()
-		s.scrollTicks--
 	})
 
 	s.jumpTimer = qt.NewQTimer2(s.root.QObject)
 	s.jumpTimer.SetSingleShot(true)
-	s.jumpTimer.SetInterval(80)
+	s.jumpTimer.SetInterval(60)
 	s.jumpTimer.OnTimeout(func() { s.applyJump() })
 
-	s.loadTimer = qt.NewQTimer2(s.root.QObject)
-	s.loadTimer.SetInterval(30)
-	s.loadTimer.OnTimeout(func() {
-		if s.scrollBar == nil || s.loadBeforeMax == 0 {
-			s.loadTimer.Stop()
-			return
-		}
-		maximum := s.scrollBar.Maximum()
-		if maximum > s.loadBeforeMax {
-			delta := maximum - s.loadBeforeMax
-			s.suppressScroll = true
-			s.scrollBar.SetValue(s.scrollBar.Value() + delta)
-			s.suppressScroll = false
-			s.loadBeforeMax = maximum
-			s.loadTimer.Stop()
-			return
-		}
-		s.loadTicks--
-		if s.loadTicks <= 0 {
-			s.loadTimer.Stop()
+	s.loadChunk = qt.NewQTimer2(s.root.QObject)
+	s.loadChunk.SetSingleShot(true)
+	s.loadChunk.SetInterval(8)
+	s.loadChunk.OnTimeout(func() { s.processLoadChunk() })
+
+	s.animTimer = qt.NewQTimer2(s.root.QObject)
+	s.animTimer.SetSingleShot(true)
+	s.animTimer.SetInterval(0)
+	s.animTimer.OnTimeout(func() { s.updateAnimatedVisibility() })
+
+	s.placeTimer = qt.NewQTimer2(s.root.QObject)
+	s.placeTimer.SetSingleShot(true)
+	s.placeTimer.SetInterval(0)
+	s.placeTimer.OnTimeout(func() {
+		s.placeDownButton()
+		s.placeToast()
+		s.placeSharePanel()
+	})
+
+	s.composerTimer = qt.NewQTimer2(s.root.QObject)
+	s.composerTimer.SetSingleShot(true)
+	s.composerTimer.SetInterval(0)
+	s.composerTimer.OnTimeout(func() { s.resizeComposer() })
+
+	s.resizeTimer = qt.NewQTimer2(s.root.QObject)
+	s.resizeTimer.SetSingleShot(true)
+	s.resizeTimer.SetInterval(80)
+	s.resizeTimer.OnTimeout(func() { s.reflowBubbleWidths() })
+
+	s.wallpaperTimer = qt.NewQTimer2(s.root.QObject)
+	s.wallpaperTimer.SetSingleShot(true)
+	s.wallpaperTimer.SetInterval(140)
+	s.wallpaperTimer.OnTimeout(func() {
+		s.wallpaperSmooth = true
+		if s.page != nil {
+			s.page.Update()
 		}
 	})
 
-	s.updateBubbleStyles()
+	s.stickersTimer = qt.NewQTimer2(s.root.QObject)
+	s.stickersTimer.SetSingleShot(true)
+	s.stickersTimer.SetInterval(150)
+	s.stickersTimer.OnTimeout(func() {
+		if s.stickersRefresh != nil {
+			s.stickersRefresh()
+		}
+	})
+
+	s.initSelectionTimers()
 	s.enableDrops(s.root)
 	s.applyIcons()
 
 	return s
 }
 
-// updateBubbleStyles recalcula os estilos das bolhas uma única vez por troca de tema.
-func (s *Screen) updateBubbleStyles() {
-	t := theme.Current()
-	s.styleIn = t.BubbleInStyle()
-	s.styleOut = t.BubbleOutStyle()
-	s.styleSticker = "QFrame { background:transparent; border:none; } QFrame QLabel { background:transparent; border:none; }"
-}
-
 func (s *Screen) buildPage() *qt.QFrame {
 	page := qt.NewQFrame2()
 	page.SetObjectName(*qt.NewQAnyStringView3("conversation"))
+	page.OnKeyPressEvent(func(super func(event *qt.QKeyEvent), event *qt.QKeyEvent) {
+		key := qt.Key(event.Key())
+		if key == qt.Key_Escape && s.selectMode {
+			s.exitSelectMode()
+			return
+		}
+		if key == qt.Key_Escape && s.recorder != nil {
+			s.cancelRecording()
+			s.showToast("Gravação cancelada")
+			return
+		}
+		super(event)
+	})
+
+	escSeq := qt.NewQKeySequence2("Escape")
+	s.selectEscSC = qt.NewQShortcut2(escSeq, page.QObject)
+	escSeq.Delete()
+	s.selectEscSC.SetContext(qt.WidgetWithChildrenShortcut)
+	s.selectEscSC.SetEnabled(false)
+	s.selectEscSC.OnActivated(func() {
+		if s.selectMode {
+			s.exitSelectMode()
+		}
+	})
+
+	copySeq := qt.NewQKeySequence2("Ctrl+C")
+	s.selectCopySC = qt.NewQShortcut2(copySeq, page.QObject)
+	copySeq.Delete()
+	s.selectCopySC.SetContext(qt.WidgetWithChildrenShortcut)
+	s.selectCopySC.SetEnabled(false)
+	s.selectCopySC.OnActivated(func() {
+		if s.selectMode {
+			s.copySelected()
+		}
+	})
+
+	delSeq := qt.NewQKeySequence2("Delete")
+	s.selectDelSC = qt.NewQShortcut2(delSeq, page.QObject)
+	delSeq.Delete()
+	s.selectDelSC.SetContext(qt.WidgetWithChildrenShortcut)
+	s.selectDelSC.SetEnabled(false)
+	s.selectDelSC.OnActivated(func() {
+		if s.selectMode {
+			s.deleteSelected()
+		}
+	})
 	page.OnResizeEvent(func(super func(event *qt.QResizeEvent), event *qt.QResizeEvent) {
 		super(event)
 		s.placeDownButton()
+		s.placeToast()
+		s.placeSharePanel()
+		s.schedulePlace()
+		if s.chat.JID != "" {
+			s.name.SetText(elideLabel(s.name, s.chat.DisplayName(), 280))
+		}
+		if s.input != nil {
+			s.scheduleResizeComposer()
+		}
+		if s.scroll != nil && s.resizeTimer != nil {
+			vw := s.scroll.Viewport().Width()
+			if s.lastViewportW == 0 {
+				s.lastViewportW = vw
+			} else if diff := vw - s.lastViewportW; diff >= 16 || diff <= -16 {
+				s.resizeTimer.Start(80)
+			}
+		}
 	})
 
 	header := qt.NewQFrame2()
@@ -251,33 +442,60 @@ func (s *Screen) buildPage() *qt.QFrame {
 	header.SetFixedHeight(64)
 
 	s.avatar = qt.NewQLabel3("")
-	s.avatar.SetFixedSize2(38, 38)
+	s.avatar.SetFixedSize2(40, 40)
 	s.avatar.SetAlignment(qt.AlignCenter)
+	s.avatar.OnMousePressEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
+		if event.Button() == qt.LeftButton && s.chat.AvatarPath != "" {
+			mediaview.ShowImage(s.root, s.chat.AvatarPath, s.chat.DisplayName())
+			return
+		}
+		super(event)
+	})
 
 	s.presenceDot = qt.NewQLabel3("")
 	s.presenceDot.SetParent(s.avatar.QWidget)
-	s.presenceDot.SetGeometry(25, 25, 12, 12)
-	s.presenceDot.SetStyleSheet("background-color:#3ddc84;border-radius:6px;border:2px solid #100b1c;")
+	s.presenceDot.SetGeometry(27, 27, 12, 12)
 	s.presenceDot.SetVisible(false)
 	s.presenceDot.Raise()
 
 	s.name = qt.NewQLabel3("")
 	s.name.SetObjectName(*qt.NewQAnyStringView3("chatTitle"))
-	s.name.SetStyleSheet("font-size:16px;font-weight:700;")
+	s.name.SetSizePolicy2(qt.QSizePolicy__Ignored, qt.QSizePolicy__Preferred)
+	s.name.SetMinimumWidth(0)
+	s.name.OnMousePressEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
+		if event.Button() == qt.LeftButton && s.chat.Kind == "group" && s.chat.JID != "" {
+			groupview.ShowInfo(s.root, s.mgr, s.chat)
+			return
+		}
+		super(event)
+	})
+	s.name.OnResizeEvent(func(super func(event *qt.QResizeEvent), event *qt.QResizeEvent) {
+		super(event)
+		if s.chat.JID == "" {
+			return
+		}
+		if text := elideLabel(s.name, s.chat.DisplayName(), 280); text != s.name.Text() {
+			s.name.SetText(text)
+		}
+	})
 	s.status = qt.NewQLabel3("")
 	s.status.SetObjectName(*qt.NewQAnyStringView3("hint"))
-	s.status.SetTextFormat(qt.RichText)
+	s.status.SetTextFormat(qt.PlainText)
+	s.status.SetVisible(false)
 
 	nameCol := qt.NewQVBoxLayout2()
 	nameCol.SetContentsMargins(0, 0, 0, 0)
 	nameCol.SetSpacing(2)
+	nameCol.AddStretch()
 	nameCol.AddWidget(s.name.QWidget)
 	nameCol.AddWidget(s.status.QWidget)
+	nameCol.AddStretch()
 
 	s.callBtn = qt.NewQToolButton2()
 	s.callBtn.SetToolTip("Ligar")
 	s.callBtn.SetIconSize(qt.NewQSize2(20, 20))
-	s.callBtn.SetFixedSize2(32, 32)
+	s.callBtn.SetFixedSize2(34, 34)
+	s.callBtn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.callBtn.SetObjectName(*qt.NewQAnyStringView3("iconBtn"))
 	s.callBtn.OnClicked(func() {
 		if s.onCall != nil && s.chat.JID != "" {
@@ -289,7 +507,8 @@ func (s *Screen) buildPage() *qt.QFrame {
 	s.searchBtn = qt.NewQToolButton2()
 	s.searchBtn.SetToolTip("Buscar nesta conversa")
 	s.searchBtn.SetIconSize(qt.NewQSize2(20, 20))
-	s.searchBtn.SetFixedSize2(32, 32)
+	s.searchBtn.SetFixedSize2(34, 34)
+	s.searchBtn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.searchBtn.SetObjectName(*qt.NewQAnyStringView3("iconBtn"))
 	s.searchBtn.OnClicked(func() {
 		if s.onSearchChat != nil && s.chat.JID != "" {
@@ -300,7 +519,8 @@ func (s *Screen) buildPage() *qt.QFrame {
 	s.chatMenuBtn = qt.NewQToolButton2()
 	s.chatMenuBtn.SetToolTip("Mais opções")
 	s.chatMenuBtn.SetIconSize(qt.NewQSize2(20, 20))
-	s.chatMenuBtn.SetFixedSize2(32, 32)
+	s.chatMenuBtn.SetFixedSize2(34, 34)
+	s.chatMenuBtn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.chatMenuBtn.SetObjectName(*qt.NewQAnyStringView3("iconBtn"))
 	s.chatMenuBtn.OnClicked(func() { s.showChatMenu() })
 
@@ -309,8 +529,7 @@ func (s *Screen) buildPage() *qt.QFrame {
 	headerLayout.SetSpacing(4)
 	headerLayout.AddWidget(s.avatar.QWidget)
 	headerLayout.AddSpacing(8)
-	headerLayout.AddLayout(nameCol.QLayout)
-	headerLayout.AddStretch()
+	headerLayout.AddLayout2(nameCol.QLayout, 1)
 	headerLayout.AddWidget(s.callBtn.QWidget)
 	headerLayout.AddWidget(s.searchBtn.QWidget)
 	headerLayout.AddWidget(s.chatMenuBtn.QWidget)
@@ -320,42 +539,77 @@ func (s *Screen) buildPage() *qt.QFrame {
 	s.scroll.SetWidgetResizable(true)
 	s.scroll.SetFrameShape(qt.QFrame__NoFrame)
 	s.scroll.SetHorizontalScrollBarPolicy(qt.ScrollBarAlwaysOff)
-	// Barra de rolagem oculta (a rolagem continua pelo mouse/trackpad).
-	s.scroll.SetVerticalScrollBarPolicy(qt.ScrollBarAlwaysOff)
+	s.scroll.SetVerticalScrollBarPolicy(qt.ScrollBarAsNeeded)
 	s.scroll.SetStyleSheet("QScrollArea{background:transparent;border:none;}")
-	s.scroll.Viewport().SetStyleSheet("background:transparent;")
+	s.scroll.Viewport().SetObjectName(*qt.NewQAnyStringView3("messagesViewport"))
+	s.scroll.Viewport().SetStyleSheet("QWidget#messagesViewport { background: transparent; }")
+	s.scroll.OnWheelEvent(func(super func(event *qt.QWheelEvent), event *qt.QWheelEvent) {
+		s.autoScrollingDown = false
+		anim.CancelScroll(s.scrollBar)
+		super(event)
+	})
 
 	s.scrollBar = s.scroll.VerticalScrollBar()
 	s.scrollBar.OnRangeChanged(func(minimum, maximum int) {
-		if s.stickToBottom {
+		if s.stickToBottom && !s.autoScrollingDown {
 			s.jumpToBottom()
+		}
+		if s.animTimer != nil {
+			s.animTimer.Start(0)
 		}
 	})
 	s.scrollBar.OnValueChanged(func(value int) {
+		if s.animTimer != nil {
+			s.animTimer.Start(0)
+		}
 		maximum := s.scrollBar.Maximum()
-		showDown := maximum > 0 && value < maximum-40
-		if s.downBtn != nil && showDown != s.downBtn.IsVisible() {
-			s.downBtn.SetVisible(showDown)
+		showDown := maximum > 0 && value < maximum-40 && !s.autoScrollingDown
+		if s.downBtn != nil && showDown != s.downShown {
 			if showDown {
+				s.downShown = true
+				s.downGen++
+				s.downBtn.SetVisible(true)
 				s.placeDownButton()
+				s.schedulePlace()
+				anim.SlideFadeIn(s.downBtn.QWidget, 0, 8, anim.Fast)
+			} else {
+				s.downShown = false
+				s.downGen++
+				gen := s.downGen
+				anim.FadeOut(s.downBtn.QWidget, 80, false, func() {
+					if gen == s.downGen && !s.downShown {
+						s.downBtn.SetVisible(false)
+					}
+				})
 			}
 		}
 
 		if s.suppressScroll {
 			return
 		}
-		if value < maximum-6 {
+		if value >= maximum-2 && maximum > 0 {
+			s.autoScrollingDown = false
+			s.stickToBottom = true
+		} else if s.autoScrollingDown {
+			return
+		} else if value < maximum-6 {
 			// O usuário assumiu o controle: não puxa mais para o fim.
 			s.stickToBottom = false
 			if s.scrollTimer != nil {
 				s.scrollTimer.Stop()
 			}
-		} else if value >= maximum-2 && maximum > 0 {
-			s.stickToBottom = true
+		}
+		if value <= 1 && maximum > 0 && !s.loadingOlder && s.moreBtn != nil && s.moreBtn.IsVisible() {
+			if time.Since(s.lastAutoLoad) > 800*time.Millisecond {
+				s.lastAutoLoad = time.Now()
+				s.loadOlder()
+			}
 		}
 	})
 	s.scrollBar.OnSliderPressed(func() {
+		s.autoScrollingDown = false
 		s.stickToBottom = false
+		anim.CancelScroll(s.scrollBar)
 		if s.scrollTimer != nil {
 			s.scrollTimer.Stop()
 		}
@@ -371,45 +625,148 @@ func (s *Screen) buildPage() *qt.QFrame {
 	s.downBtn.SetVisible(false)
 	s.downBtn.OnClicked(func() {
 		s.stickToBottom = true
-		s.jumpToBottom()
-		s.downBtn.SetVisible(false)
+		s.autoScrollingDown = true
+		s.downShown = false
+		s.downGen++
+		gen := s.downGen
+		anim.SmoothScrollToBottom(s.scrollBar, anim.Base)
+		anim.FadeOut(s.downBtn.QWidget, 90, false, func() {
+			if gen == s.downGen && !s.downShown {
+				s.downBtn.SetVisible(false)
+			}
+		})
+	})
+
+	s.toast = qt.NewQLabel3("")
+	s.toast.SetParent(page.QWidget)
+	s.toast.SetObjectName(*qt.NewQAnyStringView3("toast"))
+	s.toast.SetAlignment(qt.AlignCenter)
+	s.toast.SetAttribute(qt.WA_TransparentForMouseEvents)
+	s.toast.SetVisible(false)
+
+	s.toastTimer = qt.NewQTimer2(s.root.QObject)
+	s.toastTimer.SetSingleShot(true)
+	s.toastTimer.SetInterval(1600)
+	s.toastTimer.OnTimeout(func() {
+		if s.toast != nil {
+			s.toastGen++
+			gen := s.toastGen
+			anim.FadeOut(s.toast.QWidget, 120, false, func() {
+				if gen == s.toastGen {
+					s.toast.SetVisible(false)
+				}
+			})
+		}
 	})
 
 	s.resetMessages()
 
-	s.input = qt.NewQLineEdit2()
+	s.input = qt.NewQPlainTextEdit2()
 	s.input.SetObjectName(*qt.NewQAnyStringView3("composerInput"))
 	s.input.SetPlaceholderText("Digite uma mensagem")
-	s.input.SetClearButtonEnabled(true)
-	s.input.OnReturnPressed(func() { s.sendCurrent() })
-	s.input.OnTextChanged(func(text string) { s.onInputChanged(text) })
+	s.input.SetTabChangesFocus(true)
+	s.input.SetVerticalScrollBarPolicy(qt.ScrollBarAlwaysOff)
+	s.input.SetHorizontalScrollBarPolicy(qt.ScrollBarAlwaysOff)
+	s.input.SetFixedHeight(46)
+	s.input.OnTextChanged(func() {
+		s.scheduleResizeComposer()
+		if s.fillingInput {
+			return
+		}
+		s.onInputChanged(s.input.ToPlainText())
+		s.updateMentionPopup()
+	})
+	s.input.OnKeyPressEvent(func(super func(event *qt.QKeyEvent), event *qt.QKeyEvent) {
+		key := qt.Key(event.Key())
+		if s.mentionPopup != nil && s.mentionPopup.IsVisible() {
+			switch key {
+			case qt.Key_Down:
+				if count := s.mentionPopup.Count(); count > 0 {
+					s.mentionPopup.SetCurrentRow((s.mentionPopup.CurrentRow() + 1) % count)
+				}
+				return
+			case qt.Key_Up:
+				if count := s.mentionPopup.Count(); count > 0 {
+					s.mentionPopup.SetCurrentRow((s.mentionPopup.CurrentRow() - 1 + count) % count)
+				}
+				return
+			case qt.Key_Escape:
+				s.closeMentionPopup()
+				return
+			case qt.Key_Tab, qt.Key_Return, qt.Key_Enter:
+				s.applyMentionItem(s.mentionPopup.CurrentItem())
+				return
+			}
+		}
+		if key == qt.Key_Escape && (s.replyTo != nil || s.editTo != nil) {
+			s.clearComposerMode()
+			return
+		}
+		if key == qt.Key_Up && event.Modifiers() == qt.NoModifier &&
+			s.editTo == nil && s.replyTo == nil && strings.TrimSpace(s.input.ToPlainText()) == "" {
+			if s.editLastSent() {
+				return
+			}
+		}
+		if key == qt.Key_V && event.Modifiers()&qt.ControlModifier != 0 {
+			if s.pasteClipboardImage() {
+				return
+			}
+		}
+		if (key == qt.Key_Return || key == qt.Key_Enter) &&
+			event.Modifiers()&qt.ShiftModifier == 0 {
+			s.sendCurrent()
+			return
+		}
+		super(event)
+	})
 
 	s.attach = qt.NewQToolButton2()
-	s.attach.SetIcon(icons.Asset("attach"))
 	s.attach.SetIconSize(qt.NewQSize2(20, 20))
 	s.attach.SetFixedSize2(36, 36)
 	s.attach.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-	s.attach.SetToolTip("Anexar arquivo ou emoji")
+	s.attach.SetToolTip("Anexar arquivo")
 	s.attach.SetObjectName(*qt.NewQAnyStringView3("composerBtn"))
 	s.attach.OnClicked(func() { s.showAttachMenu() })
 
+	s.emoji = qt.NewQToolButton2()
+	s.emoji.SetIconSize(qt.NewQSize2(20, 20))
+	s.emoji.SetFixedSize2(36, 36)
+	s.emoji.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
+	s.emoji.SetToolTip("Emojis e figurinhas")
+	s.emoji.SetObjectName(*qt.NewQAnyStringView3("composerBtn"))
+	s.emoji.OnClicked(func() { s.showMediaPanel(2) })
+
 	s.record = qt.NewQToolButton2()
-	s.record.SetIcon(icons.Asset("mic"))
 	s.record.SetIconSize(qt.NewQSize2(20, 20))
 	s.record.SetFixedSize2(36, 36)
 	s.record.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.record.SetToolTip("Gravar mensagem de voz")
 	s.record.SetObjectName(*qt.NewQAnyStringView3("composerBtn"))
 	s.record.OnClicked(func() { s.toggleRecording() })
+	s.record.OnKeyPressEvent(func(super func(event *qt.QKeyEvent), event *qt.QKeyEvent) {
+		if qt.Key(event.Key()) == qt.Key_Escape && s.recorder != nil {
+			s.cancelRecording()
+			s.showToast("Gravação cancelada")
+			return
+		}
+		super(event)
+	})
 
 	s.send = qt.NewQToolButton2()
-	s.send.SetIcon(icons.Asset("send"))
 	s.send.SetIconSize(qt.NewQSize2(20, 20))
-	s.send.SetFixedSize2(38, 38)
+	s.send.SetFixedSize2(40, 40)
 	s.send.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.send.SetToolTip("Enviar mensagem")
 	s.send.SetObjectName(*qt.NewQAnyStringView3("sendBtn"))
 	s.send.OnClicked(func() { s.sendCurrent() })
+
+	for _, button := range []*qt.QToolButton{
+		s.attach, s.emoji, s.record, s.send,
+		s.callBtn, s.searchBtn, s.chatMenuBtn,
+	} {
+		animateHoverIcon(button)
+	}
 
 	s.banner = qt.NewQFrame2()
 	s.banner.SetObjectName(*qt.NewQAnyStringView3("replyBanner"))
@@ -421,7 +778,6 @@ func (s *Screen) buildPage() *qt.QFrame {
 
 	s.bannerIcon = qt.NewQLabel3("")
 	s.bannerIcon.SetFixedSize2(18, 18)
-	s.bannerIcon.SetPixmap(icons.AssetColored("reply", theme.Current().Accent, 18).Pixmap2(18, 18))
 
 	s.bannerTitle = qt.NewQLabel3("")
 	s.bannerTitle.SetObjectName(*qt.NewQAnyStringView3("replyTitle"))
@@ -435,13 +791,13 @@ func (s *Screen) buildPage() *qt.QFrame {
 	bannerInfo.AddWidget(s.bannerTitle.QWidget)
 	bannerInfo.AddWidget(s.bannerText.QWidget)
 
-	cancelMode := qt.NewQToolButton2()
-	cancelMode.SetIcon(icons.AssetColored("close", theme.Current().Muted, 16))
-	cancelMode.SetIconSize(qt.NewQSize2(16, 16))
-	cancelMode.SetFixedSize2(28, 28)
-	cancelMode.SetToolTip("Cancelar")
-	cancelMode.SetObjectName(*qt.NewQAnyStringView3("iconBtn"))
-	cancelMode.OnClicked(func() { s.clearComposerMode() })
+	s.cancelMode = qt.NewQToolButton2()
+	s.cancelMode.SetIconSize(qt.NewQSize2(16, 16))
+	s.cancelMode.SetFixedSize2(28, 28)
+	s.cancelMode.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
+	s.cancelMode.SetToolTip("Cancelar")
+	s.cancelMode.SetObjectName(*qt.NewQAnyStringView3("iconBtn"))
+	s.cancelMode.OnClicked(func() { s.clearComposerMode() })
 
 	bannerLayout := qt.NewQHBoxLayout2()
 	bannerLayout.SetContentsMargins(10, 7, 8, 7)
@@ -449,19 +805,20 @@ func (s *Screen) buildPage() *qt.QFrame {
 	bannerLayout.AddWidget(accent.QWidget)
 	bannerLayout.AddWidget(s.bannerIcon.QWidget)
 	bannerLayout.AddLayout2(bannerInfo.QLayout, 1)
-	bannerLayout.AddWidget(cancelMode.QWidget)
+	bannerLayout.AddWidget(s.cancelMode.QWidget)
 	s.banner.SetLayout(bannerLayout.QLayout)
 
 	composer := qt.NewQFrame2()
 	composer.SetObjectName(*qt.NewQAnyStringView3("composer"))
 	composer.SetAttribute(qt.WA_StyledBackground)
 	composerLayout := qt.NewQHBoxLayout2()
-	composerLayout.SetContentsMargins(12, 6, 8, 6)
+	composerLayout.SetContentsMargins(14, 6, 8, 6)
 	composerLayout.SetSpacing(4)
 	composerLayout.AddWidget2(s.input.QWidget, 1)
 	composerLayout.AddWidget(s.attach.QWidget)
+	composerLayout.AddWidget(s.emoji.QWidget)
 	composerLayout.AddWidget(s.record.QWidget)
-	composerLayout.AddSpacing(2)
+	composerLayout.AddSpacing(4)
 	composerLayout.AddWidget(s.send.QWidget)
 	composer.SetLayout(composerLayout.QLayout)
 
@@ -469,8 +826,9 @@ func (s *Screen) buildPage() *qt.QFrame {
 	layout.SetContentsMargins(0, 0, 0, 0)
 	layout.SetSpacing(0)
 	composerWrap := qt.NewQWidget2()
+	s.composerWrap = composerWrap
 	wrapLayout := qt.NewQHBoxLayout2()
-	wrapLayout.SetContentsMargins(12, 10, 12, 12)
+	wrapLayout.SetContentsMargins(14, 8, 14, 14)
 	wrapLayout.SetSpacing(0)
 	wrapLayout.AddWidget(composer.QWidget)
 	composerWrap.SetLayout(wrapLayout.QLayout)
@@ -479,6 +837,7 @@ func (s *Screen) buildPage() *qt.QFrame {
 	layout.AddWidget2(s.scroll.QWidget, 1)
 	layout.AddWidget(s.banner.QWidget)
 	layout.AddWidget(composerWrap)
+	layout.AddWidget(s.buildSelectionBar())
 	page.SetLayout(layout.QLayout)
 
 	s.setComposerEnabled(false)
@@ -491,34 +850,238 @@ func (s *Screen) Widget() *qt.QWidget { return s.root }
 // ChatJID devolve o JID aberto.
 func (s *Screen) ChatJID() string { return s.chat.JID }
 
+func freePixmap(p **qt.QPixmap) {
+	if p == nil || *p == nil {
+		return
+	}
+	runtime.SetFinalizer(*p, nil)
+	(*p).Delete()
+	*p = nil
+}
+
 // SetWallpaper define a imagem de fundo e o nível de escurecimento.
 func (s *Screen) SetWallpaper(path string, overlay int) {
-	s.wallpaperPath = path
-	s.wallpaperOverlay = overlay
-	s.wallpaper = nil
-	s.wallpaperScaled = nil
-	if path != "" {
-		// Guarda no máximo 2560×1600 para não manter um wallpaper 4K (≈32 MB) na RAM.
-		if pixmap := avatars.LoadCapped(path, 2560, 1600); pixmap != nil {
-			s.wallpaper = pixmap
+	if path != s.wallpaperPath || (path != "" && s.wallpaper == nil) {
+		s.wallpaperPath = path
+		freePixmap(&s.wallpaper)
+		freePixmap(&s.wallpaperScaled)
+		s.wallpaperScaledW = 0
+		s.wallpaperScaledH = 0
+		if path != "" {
+			if pixmap := avatars.LoadCapped(path, 1600, 1000); pixmap != nil {
+				s.wallpaper = pixmap
+			}
 		}
 	}
+	s.wallpaperOverlay = overlay
 	if s.page != nil {
 		s.page.Update()
 	}
 }
 
-// RefreshTheme reaplica cores e ícones no painel aberto.
-func (s *Screen) RefreshTheme() {
-	s.updateBubbleStyles()
-	s.applyIcons()
-	for _, b := range s.bubbles {
-		b.rebuild(s)
+// SetOverlay atualiza só o escurecimento, sem recarregar o arquivo de imagem.
+func (s *Screen) SetOverlay(overlay int) {
+	s.wallpaperOverlay = overlay
+	if s.page != nil {
+		s.page.Update()
 	}
-	s.setHeaderAvatar(s.chat)
+}
+
+// RefreshTheme reaplica cores e ícones no painel aberto sem recriar as bolhas.
+func (s *Screen) RefreshTheme() {
+	s.closeSharePanel()
+	s.applyIcons()
+	t := theme.Current()
+	if s.typingWho != nil {
+		s.typingWho.SetStyleSheet(fmt.Sprintf(
+			"color:%s;font-size:11px;font-weight:700;background:transparent;", t.Link,
+		))
+	}
+	for _, b := range s.bubbles {
+		b.restyle(s)
+		if s.selectMode {
+			b.applySelectionVisual(s.selected[b.message.ID], true)
+		}
+	}
+	if s.chat.JID != "" {
+		s.setHeaderAvatar(s.chat)
+	}
 	s.refreshStatus()
 	if s.page != nil {
 		s.page.Update()
+	}
+}
+
+// ShowToast expõe o aviso flutuante (usado em testes de UI).
+func (s *Screen) ShowToast(text string) { s.showToast(text) }
+
+// showToast mostra um aviso flutuante curto sobre a conversa.
+func (s *Screen) showToast(text string) {
+	if s.toast == nil || s.page == nil || text == "" {
+		return
+	}
+	wasVisible := s.toast.IsVisible()
+	s.toastGen++
+	s.toast.SetText(text)
+	s.toast.AdjustSize()
+	s.placeToast()
+	s.toast.Raise()
+	if wasVisible {
+		anim.Pulse(s.toast.QWidget, 160)
+	} else {
+		anim.SlideFadeIn(s.toast.QWidget, 0, 12, anim.Base)
+	}
+	if s.toastTimer != nil {
+		s.toastTimer.Start(1600)
+	}
+}
+
+func (s *Screen) bottomBarWidget() *qt.QWidget {
+	if s.selectMode && s.selectionWrap != nil && s.selectionWrap.IsVisible() {
+		return s.selectionWrap
+	}
+	return s.composerWrap
+}
+
+func (s *Screen) placeToast() {
+	if s.toast == nil || s.page == nil {
+		return
+	}
+	width, height := s.page.Width(), s.page.Height()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	banner := 0
+	if s.banner != nil && s.banner.IsVisible() {
+		banner = s.banner.Height()
+	}
+	x := (width - s.toast.Width()) / 2
+	if x < 12 {
+		x = 12
+	}
+	composerHeight := 118
+	if bar := s.bottomBarWidget(); bar != nil && bar.Height() > 0 {
+		composerHeight = bar.Height() + 8
+	}
+	y := height - composerHeight - banner - s.toast.Height() - 8
+	if y < 72 {
+		y = 72
+	}
+	s.toast.Move(x, y)
+}
+
+// placeSharePanel mantém o painel de anexos/emojis ou barra de reações
+// posicionado corretamente ao redimensionar a janela.
+func (s *Screen) placeSharePanel() {
+	if s.shareOverlay == nil || s.sharePanel == nil || s.page == nil {
+		return
+	}
+	width, height := s.page.Width(), s.page.Height()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	s.shareOverlay.SetGeometry(0, 0, width, height)
+
+	if s.shareIsReaction {
+		b := s.bubbles[s.reactionBubbleID]
+		if b == nil || b.inner == nil {
+			s.closeSharePanel()
+			return
+		}
+		pos := b.inner.MapTo2(s.page.QWidget, qt.NewQPoint2(0, 0))
+		x := pos.X() + (b.inner.Width()-s.sharePanel.Width())/2
+		y := pos.Y() - s.sharePanel.Height() - 8
+		if x < 12 {
+			x = 12
+		}
+		if maximum := width - s.sharePanel.Width() - 12; x > maximum {
+			x = maximum
+		}
+		if y < 70 {
+			y = pos.Y() + b.inner.Height() + 8
+		}
+		s.sharePanel.Move(x, y)
+		s.sharePanel.Raise()
+		return
+	}
+
+	panelW, panelH := s.sharePanel.Width(), s.sharePanel.Height()
+	if panelW <= 0 {
+		panelW = 430
+	}
+	if panelH <= 0 {
+		panelH = 300
+	}
+	composerHeight := 118
+	if s.composerWrap != nil && s.composerWrap.Height() > 0 {
+		composerHeight = s.composerWrap.Height() + 8
+	}
+	x := width - panelW - 18
+	y := height - panelH - composerHeight - 14
+	if x < 12 {
+		x = 12
+	}
+	if y < 72 {
+		y = 72
+	}
+	s.sharePanel.Move(x, y)
+	s.sharePanel.Raise()
+}
+
+func (s *Screen) closeSharePanel() { s.hideSharePanel(false) }
+
+// closeSharePanelAnimated desvanece o painel antes de destruí-lo.
+func (s *Screen) closeSharePanelAnimated() { s.hideSharePanel(true) }
+
+// RefreshStickers atualiza o painel de figurinhas caso esteja aberto.
+func (s *Screen) RefreshStickers() {
+	if s.stickersRefresh != nil && s.stickersTimer != nil {
+		s.stickersTimer.Start(150)
+	}
+}
+
+func (s *Screen) hideSharePanel(animated bool) {
+	s.shareGen++
+	s.stickersRefresh = nil
+	if s.stickersTimer != nil {
+		s.stickersTimer.Stop()
+	}
+	panel, overlay := s.sharePanel, s.shareOverlay
+	s.sharePanel = nil
+	s.shareOverlay = nil
+	s.shareIsReaction = false
+	s.reactionBubbleID = ""
+	if panel == nil && overlay == nil {
+		return
+	}
+	if !animated || !anim.Enabled() {
+		if panel != nil {
+			panel.SetVisible(false)
+			panel.DeleteLater()
+		}
+		if overlay != nil {
+			overlay.SetVisible(false)
+			overlay.DeleteLater()
+		}
+		return
+	}
+	if panel != nil {
+		anim.SlideOut(panel.QWidget, 0, 10, 100, func() {
+			panel.SetVisible(false)
+			panel.DeleteLater()
+		})
+	}
+	if overlay != nil {
+		anim.FadeOut(overlay, 100, true, func() { overlay.DeleteLater() })
+	}
+	if s.input != nil && s.chat.JID != "" {
+		s.input.SetFocus()
+	}
+}
+
+func (s *Screen) schedulePlace() {
+	if s.placeTimer != nil {
+		s.placeTimer.Start(0)
 	}
 }
 
@@ -536,6 +1099,16 @@ func (s *Screen) placeDownButton() {
 	}
 	x := width - 58
 	y := height - 118 - banner
+	if bar := s.bottomBarWidget(); bar != nil {
+		origin := qt.NewQPoint2(0, 0)
+		top := bar.MapTo2(s.page.QWidget, origin).Y()
+		origin.Delete()
+		if top > 0 {
+			y = top - banner - s.downBtn.Height() - 8
+		} else {
+			y = height - bar.Height() - banner - s.downBtn.Height() - 8
+		}
+	}
 	if y < 72 {
 		y = 72
 	}
@@ -552,7 +1125,17 @@ func (s *Screen) applyIcons() {
 		s.downBtn.SetIcon(icons.AssetColored("chevron-down", t.Text, 20))
 	}
 	s.attach.SetIcon(icons.AssetColored("attach", t.Muted, 22))
-	s.send.SetIcon(icons.AssetColored("send", t.BubbleOutText, 22))
+	s.emoji.SetIcon(icons.AssetColored("smile", t.Muted, 22))
+	s.send.SetIcon(icons.AssetColored("send", t.AccentText(), 22))
+	if s.bannerIcon != nil {
+		s.bannerIcon.SetPixmap(icons.AssetColored("reply", t.Accent, 18).Pixmap2(18, 18))
+	}
+	if s.cancelMode != nil {
+		s.cancelMode.SetIcon(icons.AssetColored("close", t.Muted, 16))
+	}
+	if s.selectCloseBtn != nil {
+		s.selectCloseBtn.SetIcon(icons.AssetColored("close", t.Muted, 18))
+	}
 	s.presenceDot.SetStyleSheet(fmt.Sprintf(
 		"background-color:%s;border-radius:6px;border:2px solid %s;",
 		t.Online, t.Panel,
@@ -564,6 +1147,56 @@ func (s *Screen) applyIcons() {
 	}
 }
 
+// animateHoverIcon dá um leve crescimento no ícone ao passar o mouse sem
+// sobrepor animações quando o cursor entra e sai rapidamente.
+func animateHoverIcon(button *qt.QToolButton) {
+	if button == nil {
+		return
+	}
+	base := button.IconSize()
+	if base == nil {
+		return
+	}
+	grow := qt.NewQSize2(base.Width()+2, base.Height()+2)
+	var active *qt.QPropertyAnimation
+	animate := func(target *qt.QSize) {
+		if active != nil {
+			active.Stop()
+			active.DeleteLater()
+			active = nil
+		}
+		if !anim.Enabled() {
+			button.SetIconSize(target)
+			return
+		}
+		current := button.IconSize()
+		if current == nil {
+			current = base
+		}
+		animation := qt.NewQPropertyAnimation4(button.QObject, []byte("iconSize"), button.QObject)
+		animation.SetDuration(anim.Fast)
+		animation.SetStartValue(qt.NewQVariant22(current))
+		animation.SetEndValue(qt.NewQVariant22(target))
+		animation.SetEasingCurve(qt.NewQEasingCurve3(qt.QEasingCurve__OutCubic))
+		animation.OnFinished(func() {
+			if active == animation {
+				active = nil
+			}
+			animation.DeleteLater()
+		})
+		active = animation
+		animation.Start()
+	}
+	button.OnEnterEvent(func(super func(event *qt.QEnterEvent), event *qt.QEnterEvent) {
+		animate(grow)
+		super(event)
+	})
+	button.OnLeaveEvent(func(super func(event *qt.QEvent), event *qt.QEvent) {
+		animate(base)
+		super(event)
+	})
+}
+
 // PaintBackground desenha o papel de parede (ou gradiente do tema) e o escurecimento no widget alvo.
 func (s *Screen) PaintBackground(target *qt.QWidget) {
 	t := theme.Current()
@@ -573,82 +1206,297 @@ func (s *Screen) PaintBackground(target *qt.QWidget) {
 	}
 
 	painter := qt.NewQPainter2(target.QPaintDevice)
+	defer func() {
+		painter.End()
+		painter.Delete()
+	}()
 	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
 	painter.SetRenderHint2(qt.QPainter__SmoothPixmapTransform, true)
 
+	rect := target.Rect()
+
 	if s.wallpaper != nil {
-		if s.wallpaperScaled == nil || s.wallpaperScaledW != width || s.wallpaperScaledH != height {
-			s.wallpaperScaled = s.wallpaper.Scaled3(width, height, qt.KeepAspectRatioByExpanding, qt.SmoothTransformation)
+		needRescale := s.wallpaperScaled == nil || s.wallpaperScaledW != width || s.wallpaperScaledH != height
+		if needRescale {
+			freePixmap(&s.wallpaperScaled)
+			mode := qt.FastTransformation
+			if s.wallpaperSmooth || s.wallpaperScaledW == 0 {
+				mode = qt.SmoothTransformation
+				s.wallpaperSmooth = false
+			} else if s.wallpaperTimer != nil {
+				s.wallpaperTimer.Start(140)
+			}
+			s.wallpaperScaled = s.wallpaper.Scaled3(width, height, qt.KeepAspectRatioByExpanding, mode)
 			s.wallpaperScaledW = width
 			s.wallpaperScaledH = height
+		} else if s.wallpaperSmooth {
+			s.wallpaperSmooth = false
+			freePixmap(&s.wallpaperScaled)
+			s.wallpaperScaled = s.wallpaper.Scaled3(width, height, qt.KeepAspectRatioByExpanding, qt.SmoothTransformation)
 		}
 		scaled := s.wallpaperScaled
 		painter.DrawPixmap9(-(scaled.Width()-width)/2, -(scaled.Height()-height)/2, scaled)
 	} else {
 		gradient := qt.NewQLinearGradient3(0, 0, float64(width), float64(height))
-		gradient.SetColorAt(0, qt.NewQColor6(t.WallpaperFrom))
-		gradient.SetColorAt(1, qt.NewQColor6(t.WallpaperTo))
-		painter.FillRect3(target.Rect(), qt.NewQBrush10(gradient.QGradient))
+		cFrom := qt.NewQColor6(t.WallpaperFrom)
+		cTo := qt.NewQColor6(t.WallpaperTo)
+		gradient.SetColorAt(0, cFrom)
+		gradient.SetColorAt(1, cTo)
+		brush := qt.NewQBrush10(gradient.QGradient)
+		painter.FillRect3(rect, brush)
+		brush.Delete()
+		cFrom.Delete()
+		cTo.Delete()
+		gradient.Delete()
 	}
 
 	if s.wallpaperOverlay > 0 {
-		overlay := qt.NewQColor6("#000000")
-		if !t.Light {
-			overlay = qt.NewQColor6(t.WallpaperOverlay)
+		overlayHex := t.WallpaperOverlay
+		if !t.Light && overlayHex == "" {
+			overlayHex = "#000000"
 		}
+		overlay := qt.NewQColor6(overlayHex)
 		overlay.SetAlphaF(float32(s.wallpaperOverlay) / 100)
-		painter.FillRect6(target.Rect(), overlay)
+		painter.FillRect6(rect, overlay)
+		overlay.Delete()
 	}
-
-	painter.End()
 }
 
 // SetConnected habilita o compositor quando há conexão e conversa aberta.
 func (s *Screen) SetConnected(connected bool) {
 	s.connected = connected
+	if s.selectMode {
+		s.refreshSelectionBar()
+	}
+	if s.recorder != nil {
+		return
+	}
 	s.setComposerEnabled(connected && s.chat.JID != "")
+}
+
+// clearMessagesState zera o estado das bolhas em memória e interrompe cargas/áudio/animações.
+func (s *Screen) clearMessagesState() {
+	s.exitSelectMode()
+	s.stopAudio()
+	s.cancelLoad()
+	s.loadingInitial = false
+	for _, b := range s.bubbles {
+		for _, entry := range b.movies {
+			if entry != nil && entry.movie != nil {
+				entry.movie.Stop()
+			}
+		}
+	}
+	s.bubbles = map[string]*bubble{}
+	s.mediaCache = map[string]store.Media{}
+	s.reactionCache = map[string][]store.Reaction{}
+	s.mentionCache = map[string][]string{}
+	s.shownSigs = map[string]bool{}
+	s.pendingSends = map[string]string{}
+	s.pendingSentAt = map[string]int64{}
+	s.oldestTS = 0
+	s.oldestID = ""
+	s.firstDateLabel = ""
+	s.firstDateWidget = nil
+	s.unreadWidget = nil
+	s.lastDate = ""
+	s.lastSender = ""
+	s.lastMsgTS = 0
+}
+
+// TrimMemory libera buffers re-criáveis (como o wallpaper redimensionado) quando
+// a janela vai para segundo plano ou bandeja.
+func (s *Screen) TrimMemory() {
+	freePixmap(&s.wallpaperScaled)
+	s.wallpaperScaledW = 0
+	s.wallpaperScaledH = 0
+}
+
+// SetAnimationsActive pausa ou retoma GIFs/figurinhas animadas quando a janela
+// é minimizada ou recolhida na bandeja, economizando CPU em segundo plano.
+func (s *Screen) SetAnimationsActive(active bool) {
+	if s.animsActive == active {
+		return
+	}
+	s.animsActive = active
+	if !active {
+		for _, b := range s.bubbles {
+			for _, entry := range b.movies {
+				if entry != nil && entry.movie != nil && entry.movie.State() == qt.QMovie__Running {
+					entry.movie.Stop()
+				}
+			}
+		}
+		return
+	}
+	if s.animTimer != nil {
+		s.animTimer.Start(0)
+	}
+}
+
+type pagePayload struct {
+	unreadIDs    []string
+	msgs         []store.Message
+	medias       map[string]store.Media
+	reactions    map[string][]store.Reaction
+	mentions     map[string][]string
+	participants []store.Participant
+}
+
+func (s *Screen) fetchPagePayload(chatJID string, isGroup bool, beforeTS int64, beforeID string, withUnread bool) (pagePayload, error) {
+	var out pagePayload
+	if withUnread {
+		if ids, err := s.mgr.UnreadIDs(chatJID); err == nil {
+			out.unreadIDs = ids
+		}
+		if isGroup {
+			if people, err := s.mgr.ChatParticipants(chatJID); err == nil {
+				out.participants = people
+			}
+		}
+	}
+	msgs, err := s.mgr.Messages(chatJID, beforeTS, beforeID, pageSize)
+	if err != nil {
+		return out, err
+	}
+	out.msgs = msgs
+	if len(msgs) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(msgs))
+	quoted := make([]string, 0, 8)
+	for _, m := range msgs {
+		ids = append(ids, m.ID)
+		if m.QuotedID != "" {
+			quoted = append(quoted, m.QuotedID)
+		}
+	}
+	if medias, err := s.mgr.MediasFor(ids); err == nil {
+		out.medias = medias
+	}
+	if reactions, err := s.mgr.ReactionsFor(ids); err == nil {
+		out.reactions = reactions
+	}
+	out.mentions = map[string][]string{}
+	if mentions, err := s.mgr.MentionsFor(ids); err == nil {
+		for id, list := range mentions {
+			out.mentions[id] = list
+		}
+	}
+	if len(quoted) > 0 {
+		if mentions, err := s.mgr.MentionsFor(quoted); err == nil {
+			for id, list := range mentions {
+				out.mentions[id] = list
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Screen) mergePayloadCaches(p pagePayload) {
+	for _, m := range p.msgs {
+		s.mediaCache[m.ID] = store.Media{}
+		s.reactionCache[m.ID] = nil
+	}
+	for id, media := range p.medias {
+		s.mediaCache[id] = media
+	}
+	for id, list := range p.reactions {
+		s.reactionCache[id] = list
+	}
+	for id, list := range p.mentions {
+		s.mentionCache[id] = list
+	}
+	if len(p.participants) > 0 {
+		s.mentionPeople = p.participants
+		s.mentionFor = s.chat.JID
+	}
 }
 
 // Open troca a conversa exibida.
 func (s *Screen) Open(chat store.Chat) {
 	if s.chat.JID != "" && s.chat.JID != chat.JID {
-		_ = s.mgr.SetDraft(s.chat.JID, s.input.Text())
+		s.SaveDraft()
+		if s.recorder != nil {
+			s.cancelRecording()
+		}
+		avatars.TrimPreviews()
+		mediaview.TrimCaches()
+		memtrim.TrimC()
 	}
 
-	s.stopAudio()
+	s.openGen++
+	gen := s.openGen
+
+	s.typingClear.Stop()
+	s.typingStop.Stop()
+	s.noticeTimer.Stop()
+	s.closeSharePanel()
+	s.closeMentionPopup()
 	s.clearComposerMode()
-	avatars.TrimPreviews()
+	s.clearMessagesState()
+
+	s.unreadDividerID = ""
+	s.unreadCount = 0
 	s.chat = chat
-	s.bubbles = map[string]*bubble{}
-	s.mediaCache = map[string]store.Media{}
-	s.reactionCache = map[string][]store.Reaction{}
-	s.mentionCache = map[string][]string{}
 	s.presenceOnline = false
 	s.lastSeen = 0
 	s.typing = false
+	s.recordingAudio = false
+	s.typingSender = ""
+	s.typingSent = time.Time{}
 	s.notice = ""
+	s.autoScrollingDown = false
 
-	s.name.SetText(chat.DisplayName())
+	s.name.SetText(elideLabel(s.name, chat.DisplayName(), 280))
 	s.setHeaderAvatar(chat)
 	if chat.Kind == "group" {
-		s.status.SetText("grupo")
+		s.setStatusText("grupo")
+		s.name.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
+		s.name.SetToolTip("Ver informações do grupo")
 	} else {
-		s.status.SetText("")
+		s.setStatusText("")
+		s.name.SetCursor(qt.NewQCursor2(qt.ArrowCursor))
+		s.name.SetToolTip("")
 	}
 
 	s.callBtn.SetVisible(chat.Kind != "group")
 	s.stack.SetCurrentWidget(s.page.QWidget)
 	s.resetMessages()
-	s.scroll.SetUpdatesEnabled(false)
-	s.container.SetUpdatesEnabled(false)
-	s.loadInitial()
-	s.container.SetUpdatesEnabled(true)
-	s.scroll.SetUpdatesEnabled(true)
 	s.setComposerEnabled(s.connected)
+
+	s.fillingInput = true
 	if chat.Draft != "" {
-		s.input.SetText(chat.Draft)
+		s.input.SetPlainText(chat.Draft)
+	} else {
+		s.input.Clear()
 	}
+	s.fillingInput = false
+	s.resizeComposer()
 	s.input.SetFocus()
+
+	if os.Getenv("ZAPGO_PREVIEW") == "1" {
+		if payload, err := s.fetchPagePayload(chat.JID, chat.Kind == "group", 0, "", true); err == nil {
+			s.applyInitialPayload(payload)
+		}
+	} else {
+		s.loadingInitial = true
+		chatJID := chat.JID
+		isGroup := chat.Kind == "group"
+		go func() {
+			payload, err := s.fetchPagePayload(chatJID, isGroup, 0, "", true)
+			mainthread.Start(func() {
+				if gen != s.openGen || s.chat.JID != chatJID {
+					return
+				}
+				if err != nil {
+					s.loadingInitial = false
+					return
+				}
+				s.applyInitialPayload(payload)
+			})
+		}()
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -660,65 +1508,67 @@ func (s *Screen) Open(chat store.Chat) {
 
 // OpenAt abre a conversa posicionada em uma mensagem específica.
 func (s *Screen) OpenAt(chat store.Chat, messageID string) {
-	target, err := s.mgr.Message(messageID)
-	if err != nil || target.ChatJID != chat.JID {
-		s.Open(chat)
-		return
-	}
-
 	s.Open(chat)
-
-	s.stopAudio()
-	s.bubbles = map[string]*bubble{}
-	s.mediaCache = map[string]store.Media{}
-	s.reactionCache = map[string][]store.Reaction{}
-	s.resetMessages()
-	s.lastDate = ""
-	s.scroll.SetUpdatesEnabled(false)
-	s.container.SetUpdatesEnabled(false)
-	defer func() {
-		s.container.SetUpdatesEnabled(true)
-		s.scroll.SetUpdatesEnabled(true)
-	}()
-
-	msgs, err := s.mgr.Messages(chat.JID, target.Timestamp+1, "", pageSize)
-	if err != nil {
-		return
+	s.pendingJumpID = messageID
+	s.jumpPages = 0
+	if b := s.bubbles[messageID]; b != nil {
+		s.pendingJumpID = ""
+		s.jumpTarget = b
+		s.jumpTimer.Start(20)
+		s.setNotice("Mensagem encontrada")
 	}
-	s.prefetch(msgs)
-	s.layout.SetEnabled(false)
-	for _, m := range msgs {
-		b := s.newBubble(m, s.chat.Kind == "group")
-		s.layout.InsertWidget(s.layout.Count(), b.root)
-		s.bubbles[m.ID] = b
-	}
-	s.layout.SetEnabled(true)
-	if len(msgs) > 0 {
-		s.oldestTS = msgs[0].Timestamp
-		s.oldestID = msgs[0].ID
-	}
-	s.moreBtn.SetVisible(len(msgs) >= pageSize)
-	s.scrollBottom()
-	s.setNotice("Mensagem encontrada")
 }
 
 // Reset limpa o painel (desconexão ou desvínculo).
 func (s *Screen) Reset() {
-	if s.chat.JID != "" {
-		_ = s.mgr.SetDraft(s.chat.JID, s.input.Text())
-	}
+	s.SaveDraft()
+	s.cancelRecording()
+	s.typingClear.Stop()
+	s.typingStop.Stop()
+	s.noticeTimer.Stop()
+	s.closeSharePanel()
+	s.closeMentionPopup()
 	s.clearComposerMode()
-	s.stopAudio()
+	s.clearMessagesState()
 	avatars.Trim()
 	s.chat = store.Chat{}
-	s.bubbles = map[string]*bubble{}
+	s.presenceOnline = false
+	s.lastSeen = 0
+	s.typing = false
+	s.recordingAudio = false
+	s.typingSender = ""
+	s.notice = ""
 	s.name.SetText("")
-	s.status.SetText("")
+	s.setStatusText("")
 	if s.presenceDot != nil {
 		s.presenceDot.SetVisible(false)
 	}
+	s.resetMessages()
 	s.stack.SetCurrentIndex(0)
+	s.fillingInput = true
+	s.input.Clear()
+	s.fillingInput = false
 	s.setComposerEnabled(false)
+}
+
+// Shutdown encerra recursos ativos (gravação, áudio, timers, pixmaps) ao sair do app.
+func (s *Screen) Shutdown() {
+	s.exitSelectMode()
+	s.saveDraftSync()
+	s.cancelRecording()
+	s.stopAudio()
+	for _, timer := range []*qt.QTimer{
+		s.typingClear, s.typingStop, s.noticeTimer, s.recordTimer,
+		s.scrollTimer, s.jumpTimer, s.loadChunk, s.animTimer,
+		s.placeTimer, s.composerTimer, s.toastTimer, s.resizeTimer, s.wallpaperTimer,
+		s.stickersTimer, s.longPressTimer, s.dragScrollTimer,
+	} {
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+	freePixmap(&s.wallpaper)
+	freePixmap(&s.wallpaperScaled)
 }
 
 // Append adiciona uma mensagem nova ao final.
@@ -726,28 +1576,76 @@ func (s *Screen) Append(m store.Message) {
 	if s.chat.JID == "" || m.ChatJID != s.chat.JID {
 		return
 	}
+	s.confirmOptimistic(m)
 	if _, exists := s.bubbles[m.ID]; exists {
 		return
 	}
+	if s.isDuplicateBubble(m) {
+		return
+	}
+	s.appendBubble(m)
+}
+
+// appendBubble insere a bolha sem as verificações de deduplicação.
+func (s *Screen) appendBubble(m store.Message) *bubble {
+	if m.FromMe && m.Kind == "text" && strings.Contains(m.Text, "@") {
+		if ids := s.mgr.MentionJIDs(m.ChatJID, m.Text); len(ids) > 0 {
+			s.mentionCache[m.ID] = ids
+		}
+	}
 	atBottom := s.stickToBottom
 	s.addDateSeparator(m.Timestamp)
-	b := s.newBubble(m, s.chat.Kind == "group")
-	s.layout.InsertWidget(s.layout.Count(), b.root)
+	b := s.newBubble(m, s.chat.Kind == "group", s.trackSender(m))
+	s.insertBeforeTyping(b.root)
 	s.bubbles[m.ID] = b
-	// Só puxa a conversa para o fim se o usuário já estava no fim (ou se a
-	// mensagem é minha). Assim rolar o histórico não é interrompido.
 	if atBottom || m.FromMe {
 		s.scrollBottom()
+	} else if !m.FromMe && s.downBtn != nil && !s.downShown {
+		s.downShown = true
+		s.downGen++
+		s.downBtn.SetVisible(true)
+		s.placeDownButton()
+		s.schedulePlace()
+		anim.Pulse(s.downBtn.QWidget, 260)
+	}
+	anim.FadeIn(b.root, 0, anim.Base)
+	if s.animTimer != nil {
+		s.animTimer.Start(0)
+	}
+	return b
+}
+
+// UpdateStatus aplica recibos às bolhas visíveis sem nunca rebaixar o status
+// (ex.: um "delivered" tardio de outro membro no grupo não volta "read" para cinza).
+func (s *Screen) UpdateStatus(ids []string, status string) {
+	nextRank := messageStatusRank(status)
+	for _, id := range ids {
+		b := s.bubbles[id]
+		if b == nil || !b.message.FromMe {
+			continue
+		}
+		if nextRank <= messageStatusRank(b.message.Status) {
+			continue
+		}
+		b.message.Status = status
+		b.refreshMeta()
 	}
 }
 
-// UpdateStatus aplica recibos às bolhas visíveis.
-func (s *Screen) UpdateStatus(ids []string, status string) {
-	for _, id := range ids {
-		if b := s.bubbles[id]; b != nil {
-			b.message.Status = status
-			b.refreshMeta()
-		}
+func messageStatusRank(status string) int {
+	switch status {
+	case "sending":
+		return 0
+	case "sent":
+		return 1
+	case "delivered":
+		return 2
+	case "read":
+		return 3
+	case "played":
+		return 4
+	default:
+		return 0
 	}
 }
 
@@ -764,6 +1662,7 @@ func (s *Screen) UpdateMedia(media store.Media, errMsg string) {
 
 	b.media = media
 	b.rebuild(s)
+	anim.FadeIn(b.inner.QWidget, 0.45, anim.Base)
 	if s.stickToBottom {
 		s.scrollBottom()
 	}
@@ -778,6 +1677,49 @@ func (s *Screen) UpdateMedia(media store.Media, errMsg string) {
 	}
 }
 
+// UpdateMessage aplica uma edição/revogação vinda do WhatsApp.
+func (s *Screen) UpdateMessage(m store.Message) {
+	b := s.bubbles[m.ID]
+	if b == nil || m.ChatJID != s.chat.JID {
+		return
+	}
+	if m.Revoked && s.activeAudio == b {
+		s.stopAudio()
+	}
+	b.message = m
+	b.rebuild(s)
+	anim.FadeIn(b.inner.QWidget, 0.45, anim.Fast)
+}
+
+// UpdateReactions aplica reações vindas do WhatsApp.
+func (s *Screen) UpdateReactions(messageID string, reactions []store.Reaction) {
+	b := s.bubbles[messageID]
+	if b == nil {
+		return
+	}
+	b.reactions = reactions
+	summary := reactionSummary(reactions)
+	if summary == "" {
+		if b.reactionLbl != nil {
+			b.reactionLbl.DeleteLater()
+			b.reactionLbl = nil
+		}
+		return
+	}
+	if b.reactionLbl == nil {
+		label := qt.NewQLabel3(summary)
+		label.SetObjectName(*qt.NewQAnyStringView3("reactionPill"))
+		label.SetAttribute(qt.WA_StyledBackground)
+		label.SetAlignment(qt.AlignLeft | qt.AlignVCenter)
+		label.SetAttribute(qt.WA_TransparentForMouseEvents)
+		b.reactionLbl = label
+		b.content.AddWidget3(label.QWidget, 0, qt.AlignLeft)
+		anim.FadeIn(label.QWidget, 0, 140)
+		return
+	}
+	b.reactionLbl.SetText(summary)
+}
+
 // SetPresence atualiza o "online/visto por último" do cabeçalho.
 func (s *Screen) SetPresence(jid string, online bool, lastSeen int64) {
 	if s.chat.JID == "" || jid != s.chat.JID {
@@ -790,22 +1732,132 @@ func (s *Screen) SetPresence(jid string, online bool, lastSeen int64) {
 
 // SetTyping mostra "digitando…" no cabeçalho.
 func (s *Screen) SetTyping(chatJID, senderJID string, typing bool) {
+	s.SetPresenceTyping(chatJID, senderJID, typing, false)
+}
+
+// SetPresenceTyping mostra digitação ou gravação de áudio.
+func (s *Screen) SetPresenceTyping(chatJID, senderJID string, typing, recording bool) {
 	if s.chat.JID == "" || chatJID != s.chat.JID {
 		return
 	}
 	s.typing = typing
+	s.recordingAudio = recording
 	s.typingSender = senderJID
 	if typing {
 		s.typingClear.Start(4000)
+		s.updateTypingBubble()
+		if s.stickToBottom {
+			s.scrollBottom()
+		}
 	} else {
 		s.typingClear.Stop()
+		if s.typingDots != nil {
+			s.typingDots.Stop()
+		}
+		if s.typingWrap != nil {
+			anim.FadeOut(s.typingWrap, 100, true, nil)
+		}
 	}
 	s.refreshStatus()
 }
 
+// RefreshChat atualiza nome/foto da conversa aberta.
+func (s *Screen) RefreshChat(chat store.Chat) {
+	if chat.JID == "" || chat.JID != s.chat.JID {
+		return
+	}
+	s.chat = chat
+	s.name.SetText(elideLabel(s.name, chat.DisplayName(), 280))
+	s.setHeaderAvatar(chat)
+	if chat.Kind == "group" {
+		s.name.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
+		s.name.SetToolTip("Ver informações do grupo")
+	} else {
+		s.name.SetCursor(qt.NewQCursor2(qt.ArrowCursor))
+		s.name.SetToolTip("")
+	}
+}
+
+// SetOnSearchChat registra a busca dentro da conversa.
+func (s *Screen) SetOnSearchChat(fn func(string)) { s.onSearchChat = fn }
+
+// SetOnStarredChat registra a visualização de mensagens favoritas da conversa.
+func (s *Screen) SetOnStarredChat(fn func(string)) { s.onStarredChat = fn }
+
+// SetOnCall registra a ação de ligar para a conversa.
+func (s *Screen) SetOnCall(fn func(string)) { s.onCall = fn }
+
+// SetOnOpenChat registra a abertura de outra conversa (ex.: a partir de um cartão de contato).
+func (s *Screen) SetOnOpenChat(fn func(store.Chat)) { s.onOpenChat = fn }
+
+// RemoveMessages remove bolhas apagadas localmente (inclusive por sincronização do celular).
+func (s *Screen) RemoveMessages(chatJID string, ids []string) {
+	if chatJID != "" && chatJID != s.chat.JID {
+		return
+	}
+	for _, id := range ids {
+		s.removeBubble(id)
+	}
+}
+
+// HandleChatCleared limpa a conversa aberta quando ela é limpa em outro dispositivo.
+func (s *Screen) HandleChatCleared(chatJID string) {
+	if chatJID == "" || chatJID != s.chat.JID {
+		return
+	}
+	s.clearMessagesState()
+	s.resetMessages()
+}
+
+// removeBubble remove uma bolha específica da conversa (ex.: "Apagar para mim").
+func (s *Screen) removeBubble(msgID string) {
+	b := s.bubbles[msgID]
+	if b == nil {
+		return
+	}
+	if s.activeAudio == b {
+		s.stopAudio()
+	}
+	for _, entry := range b.movies {
+		if entry != nil && entry.movie != nil {
+			entry.movie.Stop()
+		}
+	}
+	if s.layout != nil {
+		s.layout.RemoveWidget(b.root)
+	}
+	b.root.DeleteLater()
+	delete(s.bubbles, msgID)
+}
+
+// editLastSent entra em modo de edição na última mensagem de texto enviada por mim.
+func (s *Screen) editLastSent() bool {
+	if s.chat.JID == "" || !s.connected {
+		return false
+	}
+	var latest *bubble
+	for _, b := range s.bubbles {
+		if b == nil || !b.message.FromMe || b.message.Revoked || b.message.Kind != "text" {
+			continue
+		}
+		if strings.HasPrefix(b.message.ID, "local-") {
+			continue
+		}
+		if latest == nil || b.message.Timestamp > latest.message.Timestamp {
+			latest = b
+		}
+	}
+	if latest == nil {
+		return false
+	}
+	s.setEdit(latest.message)
+	return true
+}
+
 func (s *Screen) resetMessages() {
 	s.container = qt.NewQWidget2()
-	s.container.SetStyleSheet("background:transparent;")
+	s.container.SetObjectName(*qt.NewQAnyStringView3("messagesContainer"))
+	s.container.SetStyleSheet("QWidget#messagesContainer { background: transparent; }")
 
 	s.layout = qt.NewQVBoxLayout2()
 	s.layout.SetContentsMargins(12, 8, 12, 8)
@@ -814,149 +1866,302 @@ func (s *Screen) resetMessages() {
 	s.moreBtn = qt.NewQPushButton3("Carregar mensagens anteriores")
 	s.moreBtn.SetObjectName(*qt.NewQAnyStringView3("secondary"))
 	s.moreBtn.SetFixedHeight(30)
+	s.moreBtn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
 	s.moreBtn.SetVisible(false)
 	s.moreBtn.OnClicked(func() { s.loadOlder() })
 
-	// Stretch no topo ancora as mensagens no rodapé quando há poucas.
 	s.layout.AddStretch()
 	s.layout.AddWidget3(s.moreBtn.QWidget, 0, qt.AlignHCenter)
+	s.typingBubble = nil
+	s.typingWrap = nil
+	s.typingDots = nil
+	s.typingWho = nil
+	s.addTypingBubble()
 
 	s.container.SetLayout(s.layout.QLayout)
 	s.scroll.SetWidget(s.container)
 }
 
-func (s *Screen) prefetch(msgs []store.Message) {
-	if len(msgs) == 0 {
-		return
+func (s *Screen) applyInitialPayload(p pagePayload) {
+	s.loadingInitial = false
+	if len(p.unreadIDs) > 0 {
+		s.unreadDividerID = p.unreadIDs[0]
+		s.unreadCount = len(p.unreadIDs)
 	}
-	ids := make([]string, 0, len(msgs))
-	quoted := make([]string, 0, 8)
-	for _, m := range msgs {
-		ids = append(ids, m.ID)
-		s.mediaCache[m.ID] = store.Media{}
-		s.reactionCache[m.ID] = nil
-		if m.QuotedID != "" {
-			quoted = append(quoted, m.QuotedID)
+	s.mergePayloadCaches(p)
+
+	s.firstDateLabel = ""
+	s.firstDateWidget = nil
+	s.lastDate = ""
+	s.lastSender = ""
+	s.lastMsgTS = 0
+
+	s.scroll.SetUpdatesEnabled(false)
+	s.container.SetUpdatesEnabled(false)
+	s.silentLoad = true
+	s.layout.SetEnabled(false)
+	for _, m := range p.msgs {
+		if _, exists := s.bubbles[m.ID]; exists {
+			continue
 		}
-	}
-	if medias, err := s.mgr.MediasFor(ids); err == nil {
-		for id, media := range medias {
-			s.mediaCache[id] = media
+		if s.isDuplicateBubble(m) {
+			continue
 		}
-	}
-	if reactions, err := s.mgr.ReactionsFor(ids); err == nil {
-		for id, list := range reactions {
-			s.reactionCache[id] = list
+		s.addDateSeparator(m.Timestamp)
+		if m.ID == s.unreadDividerID {
+			s.addUnreadDivider()
+			s.lastSender = ""
+			s.lastMsgTS = 0
 		}
+		b := s.newBubble(m, s.chat.Kind == "group", s.trackSender(m))
+		s.insertBeforeTyping(b.root)
+		s.bubbles[m.ID] = b
 	}
-	if mentions, err := s.mgr.MentionsFor(ids); err == nil {
-		for id, list := range mentions {
-			s.mentionCache[id] = list
+	s.layout.SetEnabled(true)
+	s.silentLoad = false
+	s.container.SetUpdatesEnabled(true)
+	s.scroll.SetUpdatesEnabled(true)
+
+	if len(p.msgs) > 0 {
+		s.oldestTS = p.msgs[0].Timestamp
+		s.oldestID = p.msgs[0].ID
+	}
+	s.moreBtn.SetVisible(len(p.msgs) >= pageSize)
+	if s.pendingJumpID != "" {
+		s.resumePendingJump()
+	} else {
+		s.stickToBottom = true
+		s.scrollBottom()
+	}
+	if s.animTimer != nil {
+		s.animTimer.Start(0)
+	}
+	if os.Getenv("ZAPGO_PREVIEW_SELECT") == "1" {
+		ordered := s.orderedSelectableBubbles()
+		start := len(ordered) - 3
+		if start < 0 {
+			start = 0
 		}
-	}
-	if len(quoted) > 0 {
-		if mentions, err := s.mgr.MentionsFor(quoted); err == nil {
-			for id, list := range mentions {
-				s.mentionCache[id] = list
-			}
+		for i := start; i < len(ordered); i++ {
+			s.enterSelectMode(ordered[i])
 		}
 	}
 }
 
 func (s *Screen) loadInitial() {
-	msgs, err := s.mgr.Messages(s.chat.JID, 0, "", pageSize)
+	if s.chat.JID == "" {
+		return
+	}
+	payload, err := s.fetchPagePayload(s.chat.JID, s.chat.Kind == "group", 0, "", false)
 	if err != nil {
 		return
 	}
-	s.prefetch(msgs)
-	s.lastDate = ""
-	s.lastSender = ""
-	s.lastMsgTS = 0
-	s.layout.SetEnabled(false)
-	for _, m := range msgs {
-		s.addDateSeparator(m.Timestamp)
-		b := s.newBubble(m, s.chat.Kind == "group")
-		s.layout.AddWidget(b.root)
-		s.bubbles[m.ID] = b
-	}
-	s.layout.SetEnabled(true)
-	if len(msgs) > 0 {
-		s.oldestTS = msgs[0].Timestamp
-		s.oldestID = msgs[0].ID
-	}
-	s.moreBtn.SetVisible(len(msgs) >= pageSize)
-	s.scrollBottom()
+	s.applyInitialPayload(payload)
 }
 
 func (s *Screen) loadOlder() {
-	if s.chat.JID == "" || s.oldestTS == 0 {
+	if s.chat.JID == "" || s.oldestTS == 0 || s.loadingOlder {
 		return
 	}
-	msgs, err := s.mgr.Messages(s.chat.JID, s.oldestTS, s.oldestID, pageSize)
-	if err != nil {
-		return
-	}
-	if len(msgs) == 0 {
-		s.moreBtn.SetVisible(false)
-		return
-	}
-	s.prefetch(msgs)
-	s.container.SetUpdatesEnabled(false)
-	defer s.container.SetUpdatesEnabled(true)
+	s.loadingOlder = true
+	s.stickToBottom = false
+	s.autoScrollingDown = false
+	s.moreBtn.SetEnabled(false)
+	s.moreBtn.SetText("Carregando mensagens anteriores…")
 
-	beforeMax := 0
+	chatJID := s.chat.JID
+	isGroup := s.chat.Kind == "group"
+	beforeTS := s.oldestTS
+	beforeID := s.oldestID
+	gen := s.openGen
+
+	go func() {
+		payload, err := s.fetchPagePayload(chatJID, isGroup, beforeTS, beforeID, false)
+		mainthread.Start(func() {
+			if gen != s.openGen || s.chat.JID != chatJID {
+				return
+			}
+			if err != nil || len(payload.msgs) == 0 {
+				s.loadingOlder = false
+				s.moreBtn.SetEnabled(true)
+				s.moreBtn.SetText("Carregar mensagens anteriores")
+				if err == nil {
+					s.moreBtn.SetVisible(false)
+					if s.pendingJumpID != "" {
+						s.pendingJumpID = ""
+						s.setNotice("Mensagem original não encontrada")
+					}
+				}
+				return
+			}
+			s.mergePayloadCaches(payload)
+			s.loadQueue = append(s.loadQueue[:0], payload.msgs...)
+			s.loadInsertAt = 2 // depois do stretch e do botão "carregar anteriores"
+			s.loadOldestTS = payload.msgs[0].Timestamp
+			s.loadOldestID = payload.msgs[0].ID
+			s.loadPageMore = len(payload.msgs) >= pageSize
+			s.loadDate = ""
+			s.loadFirstDate = ""
+			s.loadFirstWidget = nil
+			s.loadSender = ""
+			s.loadSenderTS = 0
+			s.loadChunk.Start(0)
+		})
+	}()
+}
+
+func (s *Screen) cancelLoad() {
+	if s.loadChunk != nil {
+		s.loadChunk.Stop()
+	}
+	if s.jumpTimer != nil {
+		s.jumpTimer.Stop()
+	}
+	s.jumpTarget = nil
+	s.loadQueue = nil
+	s.loadingOlder = false
+	s.pendingJumpID = ""
+	s.jumpPages = 0
+	s.loadFirstDate = ""
+	s.loadFirstWidget = nil
+}
+
+func (s *Screen) processLoadChunk() {
+	if s.chat.JID == "" {
+		s.cancelLoad()
+		return
+	}
+	beforeMax, beforeValue := 0, 0
 	if s.scrollBar != nil {
 		beforeMax = s.scrollBar.Maximum()
+		beforeValue = s.scrollBar.Value()
 	}
-	s.stickToBottom = false
 
-	index := 2 // depois do stretch e do botão "carregar anteriores"
+	group := s.chat.Kind == "group"
+	s.silentLoad = true
 	s.layout.SetEnabled(false)
-	for _, m := range msgs {
+	inserted := 0
+	for inserted < 10 && len(s.loadQueue) > 0 {
+		m := s.loadQueue[0]
+		s.loadQueue = s.loadQueue[1:]
 		if _, exists := s.bubbles[m.ID]; exists {
 			continue
 		}
-		b := s.newBubble(m, s.chat.Kind == "group")
-		s.layout.InsertWidget(index, b.root)
+		if s.isDuplicateBubble(m) {
+			continue
+		}
+		if label := dateLabel(m.Timestamp); label != s.loadDate {
+			s.loadDate = label
+			s.loadSender = ""
+			s.loadSenderTS = 0
+			sep := newDateSeparator(m.Timestamp)
+			s.layout.InsertWidget(s.loadInsertAt, sep)
+			s.loadInsertAt++
+			if s.loadFirstDate == "" {
+				s.loadFirstDate = label
+				s.loadFirstWidget = sep
+			}
+		}
+		compact := group && !m.FromMe && m.SenderJID != "" &&
+			m.SenderJID == s.loadSender && (m.Timestamp-s.loadSenderTS) >= 0 && (m.Timestamp-s.loadSenderTS) < 180_000
+		if m.FromMe {
+			s.loadSender = "me"
+		} else {
+			s.loadSender = m.SenderJID
+		}
+		s.loadSenderTS = m.Timestamp
+		b := s.newBubble(m, group, compact)
+		s.layout.InsertWidget(s.loadInsertAt, b.root)
+		s.loadInsertAt++
 		s.bubbles[m.ID] = b
-		index++
+		inserted++
 	}
 	s.layout.SetEnabled(true)
-	s.oldestTS = msgs[0].Timestamp
-	s.oldestID = msgs[0].ID
-	if len(msgs) < pageSize {
-		s.moreBtn.SetVisible(false)
+	s.silentLoad = false
+
+	// Se o fim da página carregada termina no mesmo dia do primeiro separador
+	// já existente, remove o separador duplicado da fronteira.
+	if len(s.loadQueue) == 0 && s.loadDate != "" && s.loadDate == s.firstDateLabel && s.firstDateWidget != nil {
+		s.layout.RemoveWidget(s.firstDateWidget)
+		s.firstDateWidget.DeleteLater()
+		s.firstDateWidget = nil
 	}
-	if s.scrollBar != nil && s.loadTimer != nil {
-		s.loadBeforeMax = beforeMax
-		s.loadTicks = 20
-		s.loadTimer.Start(30)
+
+	// Força o layout a recalcular a altura antes de reancorar a rolagem.
+	s.layout.Activate()
+	s.container.AdjustSize()
+	if s.scrollBar != nil && beforeMax > 0 {
+		if delta := s.scrollBar.Maximum() - beforeMax; delta > 0 {
+			s.suppressScroll = true
+			s.scrollBar.SetValue(beforeValue + delta)
+			s.suppressScroll = false
+		}
+	}
+
+	if len(s.loadQueue) > 0 {
+		s.loadChunk.Start(0)
+		return
+	}
+
+	if s.loadFirstDate != "" {
+		s.firstDateLabel = s.loadFirstDate
+		s.firstDateWidget = s.loadFirstWidget
+	}
+	s.loadFirstDate = ""
+	s.loadFirstWidget = nil
+
+	s.loadingOlder = false
+	s.oldestTS = s.loadOldestTS
+	s.oldestID = s.loadOldestID
+	s.moreBtn.SetEnabled(true)
+	s.moreBtn.SetText("Carregar mensagens anteriores")
+	s.moreBtn.SetVisible(s.loadPageMore)
+	if s.animTimer != nil {
+		s.animTimer.Start(0)
+	}
+	s.resumePendingJump()
+}
+
+func (s *Screen) resumePendingJump() {
+	if s.pendingJumpID == "" {
+		return
+	}
+	if b := s.bubbles[s.pendingJumpID]; b != nil {
+		s.jumpTarget = b
+		s.pendingJumpID = ""
+		s.jumpTimer.Start(0)
+		return
+	}
+	if s.jumpPages < 20 && s.moreBtn.IsVisible() && s.oldestTS != 0 {
+		s.jumpPages++
+		s.loadOlder()
+		return
+	}
+	s.pendingJumpID = ""
+	s.setNotice("Mensagem original não encontrada")
+}
+
+func (s *Screen) reflowBubbleWidths() {
+	if s.scroll == nil {
+		return
+	}
+	vw := s.scroll.Viewport().Width()
+	if vw <= 0 {
+		return
+	}
+	s.lastViewportW = vw
+	for _, b := range s.bubbles {
+		b.applyWidth()
 	}
 }
 
-func (s *Screen) newBubble(m store.Message, group bool) *bubble {
-	inner := qt.NewQFrame2()
-	inner.SetAttribute(qt.WA_StyledBackground)
-	if m.FromMe {
-		inner.SetObjectName(*qt.NewQAnyStringView3("bubbleOut"))
-	} else {
-		inner.SetObjectName(*qt.NewQAnyStringView3("bubbleIn"))
+func (s *Screen) trackSender(m store.Message) bool {
+	if m.Kind == "system" {
+		s.lastSender = ""
+		s.lastMsgTS = 0
+		return false
 	}
-	inner.SetMaximumWidth(560)
-
-	content := qt.NewQVBoxLayout2()
-	content.SetContentsMargins(10, 6, 10, 6)
-	content.SetSpacing(2)
-	inner.SetLayout(content.QLayout)
-
-	root := qt.NewQWidget2()
-	badge := qt.NewQLabel(root)
-	badge.SetFixedSize2(28, 28)
-	badge.SetAlignment(qt.AlignCenter)
-	badge.SetAttribute(qt.WA_TransparentForMouseEvents)
-	badge.SetVisible(false)
-
-	compactSender := group && !m.FromMe && m.SenderJID != "" &&
+	compact := s.chat.Kind == "group" && !m.FromMe && m.SenderJID != "" &&
 		m.SenderJID == s.lastSender && (m.Timestamp-s.lastMsgTS) >= 0 && (m.Timestamp-s.lastMsgTS) < 180_000
 	if m.FromMe {
 		s.lastSender = "me"
@@ -964,167 +2169,226 @@ func (s *Screen) newBubble(m store.Message, group bool) *bubble {
 		s.lastSender = m.SenderJID
 	}
 	s.lastMsgTS = m.Timestamp
-
-	b := &bubble{
-		root:          root,
-		inner:         inner,
-		screen:        s,
-		content:       content,
-		replyBadge:    badge,
-		message:       m,
-		group:         group,
-		compactSender: compactSender,
-	}
-	b.snapTimer = qt.NewQTimer2(root.QObject)
-	b.snapTimer.SetInterval(16)
-	b.snapTimer.OnTimeout(func() {
-		if b.swipeOffset == 0 {
-			b.snapTimer.Stop()
-			b.replyBadge.SetVisible(false)
-			return
-		}
-		b.swipeOffset = b.swipeOffset * 6 / 10
-		if b.swipeOffset > -3 && b.swipeOffset < 3 {
-			b.swipeOffset = 0
-		}
-		b.inner.Move(b.baseInnerX+b.swipeOffset, b.baseInnerY)
-		if b.swipeOffset == 0 {
-			b.snapTimer.Stop()
-			b.replyBadge.SetVisible(false)
-		}
-	})
-
-	if cached, ok := s.mediaCache[m.ID]; ok {
-		b.media = cached
-	} else if media, err := s.mgr.Media(m.ID); err == nil {
-		b.media = media
-	}
-	if cached, ok := s.reactionCache[m.ID]; ok {
-		b.reactions = cached
-	} else if reactions, err := s.mgr.Reactions(m.ID); err == nil {
-		b.reactions = reactions
-	}
-	if cached, ok := s.mentionCache[m.ID]; ok {
-		b.mentions = cached
-	}
-	b.build(s)
-
-	row := qt.NewQHBoxLayout2()
-	row.SetContentsMargins(4, 0, 4, 0)
-	row.SetSpacing(0)
-	if m.FromMe {
-		row.AddStretch()
-		row.AddWidget(inner.QWidget)
-	} else {
-		row.AddWidget(inner.QWidget)
-		row.AddStretch()
-	}
-	b.root.SetLayout(row.QLayout)
-
-	b.root.OnMousePressEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-		if event.Button() == qt.LeftButton {
-			b.snapTimer.Stop()
-			b.swipeTracking = true
-			b.swipeReady = false
-			b.swipeStartX = event.GlobalPos().X()
-			b.baseInnerX = b.inner.X() - b.swipeOffset
-			b.baseInnerY = b.inner.Y()
-		}
-		super(event)
-	})
-	b.root.OnMouseMoveEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-		if !b.swipeTracking {
-			super(event)
-			return
-		}
-		raw := event.GlobalPos().X() - b.swipeStartX
-		// Amortecimento suave (rubber-band) até ±78px.
-		sign := 1.0
-		if raw < 0 {
-			sign = -1.0
-			raw = -raw
-		}
-		damped := int(sign * (78.0 * (1.0 - math.Exp(-float64(raw)/60.0))))
-		b.swipeOffset = damped
-		b.inner.Move(b.baseInnerX+damped, b.baseInnerY)
-
-		abs := damped
-		if abs < 0 {
-			abs = -abs
-		}
-		ready := abs >= 42
-		if ready != b.swipeReady || !b.replyBadge.IsVisible() {
-			t := theme.Current()
-			bg := theme.RGBA(t.PanelAlt, 0.85)
-			iconColor := t.Muted
-			if ready {
-				bg = t.Accent
-				iconColor = "#ffffff"
-			}
-			b.replyBadge.SetStyleSheet(fmt.Sprintf(
-				"background-color:%s;border-radius:14px;border:1px solid %s;",
-				bg, theme.RGBA(t.Border, 0.6),
-			))
-			if pm := icons.ColoredPixmap("reply", iconColor, 15); pm != nil {
-				b.replyBadge.SetPixmap(pm)
-			}
-		}
-		b.swipeReady = ready
-		if abs > 10 {
-			badgeY := b.baseInnerY + (b.inner.Height()-28)/2
-			badgeX := b.baseInnerX - 34 + damped/2
-			if damped < 0 {
-				badgeX = b.baseInnerX + b.inner.Width() + 6 + damped/2
-			}
-			if badgeX < 4 {
-				badgeX = 4
-			}
-			if maxX := b.root.Width() - 32; maxX > 4 && badgeX > maxX {
-				badgeX = maxX
-			}
-			b.replyBadge.Move(badgeX, badgeY)
-			b.replyBadge.SetVisible(true)
-			b.replyBadge.Raise()
-		} else {
-			b.replyBadge.SetVisible(false)
-		}
-		super(event)
-	})
-	b.root.OnMouseReleaseEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-		if b.swipeTracking {
-			if b.swipeReady {
-				s.setReply(b.message)
-			}
-			b.snapTimer.Start(16)
-		}
-		b.swipeTracking = false
-		b.swipeReady = false
-		super(event)
-	})
-	b.root.OnMouseDoubleClickEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-		if event.Button() == qt.LeftButton {
-			s.setReply(b.message)
-			return
-		}
-		super(event)
-	})
-	b.root.OnContextMenuEvent(func(super func(event *qt.QContextMenuEvent), event *qt.QContextMenuEvent) {
-		s.showMessageMenu(b)
-	})
-
-	return b
+	return compact
 }
 
-func (s *Screen) addDateSeparator(ts int64) {
-	label := dateLabel(ts)
-	if label == s.lastDate {
+func (s *Screen) isDuplicateBubble(m store.Message) bool {
+	content := strings.TrimSpace(m.Text)
+	if content == "" {
+		content = strings.TrimSpace(m.Caption)
+	}
+	if len([]rune(content)) < 6 {
+		return false
+	}
+	key := fmt.Sprintf("%s|%s|%s|%s|%d", m.SenderJID, m.Kind, m.Text, m.Caption, m.Timestamp/1500)
+	if s.shownSigs[key] {
+		return true
+	}
+	s.shownSigs[key] = true
+	return false
+}
+
+func (s *Screen) insertBeforeTyping(widget *qt.QWidget) {
+	if s.layout == nil || widget == nil {
 		return
 	}
-	s.lastDate = label
-	s.lastSender = ""
-	s.lastMsgTS = 0
+	index := s.layout.Count()
+	if s.typingWrap != nil {
+		index--
+	}
+	if index < 0 {
+		index = 0
+	}
+	s.layout.InsertWidget(index, widget)
+}
 
-	chip := qt.NewQLabel3(label)
+func (s *Screen) addTypingBubble() {
+	if s.layout == nil {
+		return
+	}
+
+	bubble := qt.NewQFrame2()
+	bubble.SetObjectName(*qt.NewQAnyStringView3("typingBubble"))
+	bubble.SetAttribute(qt.WA_StyledBackground)
+
+	s.typingWho = qt.NewQLabel3("")
+	s.typingWho.SetStyleSheet(fmt.Sprintf(
+		"color:%s;font-size:11px;font-weight:700;background:transparent;", theme.Current().Link,
+	))
+	s.typingWho.SetVisible(false)
+
+	s.typingDots = newTypingIndicator()
+
+	bubbleLayout := qt.NewQHBoxLayout2()
+	bubbleLayout.SetContentsMargins(11, 7, 12, 7)
+	bubbleLayout.SetSpacing(8)
+	bubbleLayout.AddWidget(s.typingWho.QWidget)
+	bubbleLayout.AddWidget(s.typingDots.Widget())
+	bubble.SetLayout(bubbleLayout.QLayout)
+
+	wrap := qt.NewQWidget2()
+	wrapLayout := qt.NewQHBoxLayout2()
+	wrapLayout.SetContentsMargins(4, 2, 4, 2)
+	wrapLayout.AddWidget(bubble.QWidget)
+	wrapLayout.AddStretch()
+	wrap.SetLayout(wrapLayout.QLayout)
+	bubble.Show()
+
+	s.typingBubble = bubble
+	s.typingWrap = wrap
+	wrap.SetVisible(false)
+	s.layout.AddWidget(wrap)
+}
+
+func (s *Screen) updateTypingBubble() {
+	if s.typingBubble == nil || s.typingWrap == nil {
+		return
+	}
+	name := ""
+	if s.chat.Kind == "group" && s.typingSender != "" {
+		if s.mgr != nil {
+			name = cleanSenderName(s.mgr.SenderDisplayName(s.typingSender))
+		}
+		if name == "" {
+			if user := jidUser(s.typingSender); user != "" {
+				name = "~" + user
+			}
+		}
+	}
+	if s.recordingAudio {
+		if s.typingWho != nil {
+			label := "gravando áudio…"
+			if name != "" {
+				label = name + " gravando áudio…"
+			}
+			s.typingWho.SetText(label)
+			s.typingWho.SetVisible(true)
+		}
+		if s.typingDots != nil {
+			s.typingDots.Stop()
+			s.typingDots.Widget().SetVisible(false)
+		}
+	} else {
+		if s.typingWho != nil {
+			s.typingWho.SetText(name)
+			s.typingWho.SetVisible(name != "")
+		}
+		if s.typingDots != nil {
+			s.typingDots.Widget().SetVisible(true)
+			s.typingDots.Start()
+		}
+	}
+	wasVisible := s.typingWrap.IsVisible()
+	s.typingWrap.SetVisible(true)
+	s.typingWrap.UpdateGeometry()
+	if !wasVisible {
+		anim.FadeIn(s.typingWrap, 0, anim.Fast)
+	}
+	s.typingBubble.SetVisible(true)
+	if s.stickToBottom {
+		s.scrollBottom()
+	}
+}
+
+type typingIndicator struct {
+	widget *qt.QWidget
+	timer  *qt.QTimer
+	phase  int
+}
+
+func newTypingIndicator() *typingIndicator {
+	widget := qt.NewQWidget2()
+	widget.SetFixedSize2(34, 18)
+	widget.SetStyleSheet("background:transparent;")
+
+	indicator := &typingIndicator{widget: widget}
+	widget.OnPaintEvent(func(super func(event *qt.QPaintEvent), event *qt.QPaintEvent) {
+		indicator.paint()
+	})
+
+	indicator.timer = qt.NewQTimer2(widget.QObject)
+	indicator.timer.SetInterval(90)
+	indicator.timer.OnTimeout(func() {
+		indicator.phase = (indicator.phase + 1) % 12
+		widget.Update()
+	})
+	return indicator
+}
+
+func (t *typingIndicator) Widget() *qt.QWidget { return t.widget }
+
+func (t *typingIndicator) Start() {
+	if anim.Enabled() {
+		t.timer.Start(90)
+	}
+}
+
+func (t *typingIndicator) Stop() { t.timer.Stop() }
+
+func (t *typingIndicator) paint() {
+	color := qt.NewQColor6(theme.Current().Muted)
+	brush := qt.NewQBrush3(color)
+	painter := qt.NewQPainter2(t.widget.QPaintDevice)
+	defer func() {
+		painter.End()
+		painter.Delete()
+		brush.Delete()
+		color.Delete()
+	}()
+	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
+	painter.SetPenWithStyle(qt.NoPen)
+	painter.SetBrush(brush)
+	for i := 0; i < 3; i++ {
+		offset := 0.0
+		if anim.Enabled() {
+			offset = math.Sin(float64(t.phase)/12.0*2*math.Pi+float64(i)*0.9) * 2.2
+		}
+		pt := qt.NewQPointF3(float64(5+i*12), 9.0+offset)
+		painter.DrawEllipse3(pt, 3.0, 3.0)
+		pt.Delete()
+	}
+}
+
+func (s *Screen) addUnreadDivider() {
+	if s.unreadDividerID == "" {
+		return
+	}
+	text := "1 mensagem não lida"
+	if s.unreadCount > 1 {
+		text = fmt.Sprintf("%d mensagens não lidas", s.unreadCount)
+	}
+	chip := qt.NewQLabel3(text)
+	chip.SetObjectName(*qt.NewQAnyStringView3("unreadDivider"))
+	chip.SetAlignment(qt.AlignCenter)
+
+	wrap := qt.NewQWidget2()
+	layout := qt.NewQHBoxLayout2()
+	layout.SetContentsMargins(0, 6, 0, 6)
+	layout.AddStretch()
+	layout.AddWidget(chip.QWidget)
+	layout.AddStretch()
+	wrap.SetLayout(layout.QLayout)
+	s.insertBeforeTyping(wrap)
+	s.unreadWidget = wrap
+	s.unreadDividerID = ""
+}
+
+// ClearUnread remove o marcador de mensagens não lidas da conversa aberta.
+func (s *Screen) ClearUnread() {
+	s.unreadCount = 0
+	s.unreadDividerID = ""
+	if s.unreadWidget == nil {
+		return
+	}
+	if s.layout != nil {
+		s.layout.RemoveWidget(s.unreadWidget)
+	}
+	s.unreadWidget.DeleteLater()
+	s.unreadWidget = nil
+}
+
+func newDateSeparator(ts int64) *qt.QWidget {
+	chip := qt.NewQLabel3(dateLabel(ts))
 	chip.SetObjectName(*qt.NewQAnyStringView3("dateChip"))
 	chip.SetAlignment(qt.AlignCenter)
 
@@ -1135,7 +2399,26 @@ func (s *Screen) addDateSeparator(ts int64) {
 	layout.AddWidget(chip.QWidget)
 	layout.AddStretch()
 	wrap.SetLayout(layout.QLayout)
-	s.layout.AddWidget(wrap)
+	return wrap
+}
+
+func (s *Screen) addDateSeparator(ts int64) {
+	label := dateLabel(ts)
+	if label == s.lastDate {
+		return
+	}
+	s.lastDate = label
+	s.lastSender = ""
+	s.lastMsgTS = 0
+	wrap := newDateSeparator(ts)
+	if s.firstDateLabel == "" {
+		s.firstDateLabel = label
+		s.firstDateWidget = wrap
+	}
+	s.insertBeforeTyping(wrap)
+	if !s.silentLoad {
+		anim.FadeIn(wrap, 0, anim.Fast)
+	}
 }
 
 func dateLabel(ms int64) string {
@@ -1153,13 +2436,15 @@ func dateLabel(ms int64) string {
 
 func (s *Screen) scrollBottom() {
 	s.stickToBottom = true
+	s.autoScrollingDown = false
 	if s.downBtn != nil {
+		s.downShown = false
+		s.downGen++
 		s.downBtn.SetVisible(false)
 	}
 	s.jumpToBottom()
-	s.scrollTicks = 8
 	if s.scrollTimer != nil {
-		s.scrollTimer.Start(45)
+		s.scrollTimer.Start(0)
 	}
 }
 
@@ -1172,346 +2457,34 @@ func (s *Screen) jumpToBottom() {
 	s.suppressScroll = false
 }
 
-func (s *Screen) onInputChanged(text string) {
-	if s.chat.JID == "" {
-		return
-	}
-	if strings.TrimSpace(text) == "" {
-		s.typingStop.Stop()
-		s.mgr.SendTyping(context.Background(), s.chat.JID, false)
-		return
-	}
-	s.mgr.SendTyping(context.Background(), s.chat.JID, true)
-	s.typingStop.Start(2500)
-}
-
-func (s *Screen) sendCurrent() {
-	text := strings.TrimSpace(s.input.Text())
-	if text == "" || s.chat.JID == "" || !s.connected {
-		return
-	}
-
-	chatJID := s.chat.JID
-	editID := ""
-	if s.editTo != nil {
-		editID = s.editTo.ID
-	}
-	replyID := ""
-	if s.replyTo != nil {
-		replyID = s.replyTo.ID
-	}
-
-	s.input.Clear()
-	s.clearComposerMode()
-	_ = s.mgr.SetDraft(chatJID, "")
-	s.typingStop.Stop()
-	s.mgr.SendTyping(context.Background(), chatJID, false)
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-
-		var err error
-		if editID != "" {
-			err = s.mgr.EditMessage(ctx, chatJID, editID, text)
-		} else {
-			_, err = s.mgr.SendTextQuoted(ctx, chatJID, text, replyID)
-		}
-		if err == nil {
-			return
-		}
-
-		mainthread.Start(func() {
-			if s.chat.JID != chatJID {
-				return
-			}
-			s.setNotice("Falha ao enviar: " + err.Error())
-			if s.input.Text() == "" {
-				s.input.SetText(text)
-			}
-		})
-	}()
-}
-
-// SetOnSearchChat registra a busca dentro da conversa.
-func (s *Screen) SetOnSearchChat(fn func(string)) { s.onSearchChat = fn }
-
-// SetOnCall registra a ação de ligar para a conversa.
-func (s *Screen) SetOnCall(fn func(string)) { s.onCall = fn }
-
-// SaveDraft persiste o texto atual do compositor.
-func (s *Screen) SaveDraft() {
-	if s.chat.JID != "" {
-		_ = s.mgr.SetDraft(s.chat.JID, s.input.Text())
-	}
-}
-
-func (s *Screen) setReply(m store.Message) {
-	s.editTo = nil
-	s.replyTo = &m
-	snippet := m.Content()
-	if runes := []rune(snippet); len(runes) > 70 {
-		snippet = string(runes[:70]) + "…"
-	}
-	s.bannerTitle.SetText("Respondendo " + bubbleSender(m))
-	s.bannerText.SetText(snippet)
-	s.banner.SetVisible(true)
-	s.input.SetFocus()
-}
-
-func (s *Screen) setEdit(m store.Message) {
-	s.replyTo = nil
-	s.editTo = &m
-	s.bannerTitle.SetText("Editando mensagem")
-	s.bannerText.SetText(m.Content())
-	s.banner.SetVisible(true)
-	s.input.SetText(m.Text)
-	s.input.SetFocus()
-}
-
-func (s *Screen) clearComposerMode() {
-	wasEdit := s.editTo != nil
-	s.replyTo = nil
-	s.editTo = nil
-	if s.banner != nil {
-		s.banner.SetVisible(false)
-	}
-	if wasEdit {
-		s.input.Clear()
-	}
-}
-
-func (s *Screen) showChatMenu() {
-	if s.chat.JID == "" {
-		return
-	}
-	chat := s.chat
-	muted := chat.MutedUntil > time.Now().UnixMilli()
-
-	menu := qt.NewQMenu(s.root)
-
-	pinLabel := "Fixar conversa"
-	if chat.Pinned {
-		pinLabel = "Desafixar conversa"
-	}
-	pin := menu.AddActionWithText(pinLabel)
-	pin.OnTriggered(func() {
-		_ = s.mgr.SetChatPinned(chat.JID, !chat.Pinned)
-		s.refreshChat()
-		s.setNotice("Conversa fixada")
-		if chat.Pinned {
-			s.setNotice("Conversa desafixada")
-		}
-	})
-
-	if muted {
-		unmute := menu.AddActionWithText("Desmutar")
-		unmute.OnTriggered(func() {
-			_ = s.mgr.SetChatMuted(chat.JID, 0)
-			s.refreshChat()
-			s.setNotice("Conversa desmutada")
-		})
-	} else {
-		mute8 := menu.AddActionWithText("Silenciar por 8 horas")
-		mute8.OnTriggered(func() {
-			_ = s.mgr.SetChatMuted(chat.JID, time.Now().Add(8*time.Hour).UnixMilli())
-			s.refreshChat()
-			s.setNotice("Conversa silenciada por 8 horas")
-		})
-		mute7 := menu.AddActionWithText("Silenciar por 1 semana")
-		mute7.OnTriggered(func() {
-			_ = s.mgr.SetChatMuted(chat.JID, time.Now().Add(7*24*time.Hour).UnixMilli())
-			s.refreshChat()
-			s.setNotice("Conversa silenciada por 1 semana")
-		})
-	}
-
-	archive := menu.AddActionWithText("Arquivar conversa")
-	archive.OnTriggered(func() {
-		_ = s.mgr.SetChatArchived(chat.JID, true)
-		s.setNotice("Conversa arquivada")
-	})
-
-	if chat.Kind == "group" {
-		info := menu.AddActionWithText("Informações do grupo")
-		info.OnTriggered(func() { groupview.ShowInfo(s.root, s.mgr, chat) })
-	} else {
-		unblock := menu.AddActionWithText("Desbloquear contato")
-		unblock.OnTriggered(func() {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := s.mgr.BlockContact(ctx, chat.JID, false); err != nil {
-					mainthread.Start(func() { s.setNotice("Falha ao desbloquear: " + err.Error()) })
-					return
-				}
-				mainthread.Start(func() { s.setNotice("Contato desbloqueado") })
-			}()
-		})
-
-		block := menu.AddActionWithText("Bloquear contato")
-		block.OnTriggered(func() {
-			if !modal.Ask(s.root, modal.Confirm{
-				Title:   "Bloquear contato",
-				Message: "Bloquear este contato no WhatsApp? Você não receberá novas mensagens dele.",
-				Confirm: "Bloquear",
-				Danger:  true,
-			}) {
-				return
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := s.mgr.BlockContact(ctx, chat.JID, true); err != nil {
-					mainthread.Start(func() { s.setNotice("Falha ao bloquear: " + err.Error()) })
-					return
-				}
-				mainthread.Start(func() { s.setNotice("Contato bloqueado") })
-			}()
-		})
-	}
-
-	tempMenu := menu.AddMenuWithTitle("Mensagens temporárias")
-	for _, option := range []struct {
-		label string
-		value time.Duration
-	}{
-		{"Desligadas", 0},
-		{"24 horas", 24 * time.Hour},
-		{"7 dias", 7 * 24 * time.Hour},
-		{"90 dias", 90 * 24 * time.Hour},
-	} {
-		value := option.value
-		action := tempMenu.AddActionWithText(option.label)
-		action.OnTriggered(func() {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := s.mgr.SetDisappearing(ctx, chat.JID, value); err != nil {
-					mainthread.Start(func() { s.setNotice("Falha: " + err.Error()) })
-					return
-				}
-				mainthread.Start(func() { s.setNotice("Mensagens temporárias atualizadas") })
-			}()
-		})
-	}
-
-	if s.onSearchChat != nil {
-		search := menu.AddActionWithText("Buscar nesta conversa")
-		jid := chat.JID
-		search.OnTriggered(func() { s.onSearchChat(jid) })
-	}
-
-	menu.ExecWithPos(qt.QCursor_Pos())
-}
-
-// RefreshChat atualiza nome/foto da conversa aberta.
-func (s *Screen) RefreshChat(chat store.Chat) {
-	if chat.JID == "" || chat.JID != s.chat.JID {
-		return
-	}
-	s.chat = chat
-	s.name.SetText(chat.DisplayName())
-	s.setHeaderAvatar(chat)
-}
-
-var mentionTokenPattern = regexp.MustCompile(`@(\d{5,})`)
-
-// mentionPairsFromText resolve menções antigas sem metadados, casando @número
-// com o nome do contato.
-func (s *Screen) mentionPairsFromText(text string) []MentionPair {
-	if s.mgr == nil || !strings.Contains(text, "@") {
-		return nil
-	}
-	matches := mentionTokenPattern.FindAllStringSubmatch(text, 12)
-	if len(matches) == 0 {
-		return nil
-	}
-	pairs := make([]MentionPair, 0, len(matches))
-	seen := map[string]bool{}
-	for _, match := range matches {
-		part := match[1]
-		if seen[part] {
-			continue
-		}
-		seen[part] = true
-		name := sanitizeMentionName(cleanSenderName(s.mgr.NameForUserPart(part)))
-		for _, candidate := range s.mgr.MentionCandidates(part) {
-			if candidate == "" || seen["u:"+candidate] {
-				continue
-			}
-			seen["u:"+candidate] = true
-			display := name
-			if display == "" {
-				display = "~" + part
-			}
-			pairs = append(pairs, MentionPair{User: candidate, Name: display})
-		}
-	}
-	return pairs
-}
-
-// sanitizeMentionName evita "@@" quando o perfil já começa com @.
-func sanitizeMentionName(name string) string {
-	name = strings.TrimSpace(name)
-	name = strings.TrimSpace(strings.TrimPrefix(name, "@"))
-	return name
-}
-
-// mentionPairs resolve os nomes das pessoas marcadas com @.
-func (s *Screen) mentionPairs(jids []string) []MentionPair {
-	if s.mgr == nil {
-		return nil
-	}
-	if len(jids) == 0 {
-		return nil
-	}
-	pairs := make([]MentionPair, 0, len(jids))
-	seen := map[string]bool{}
-	for _, jid := range jids {
-		name := sanitizeMentionName(cleanSenderName(s.mgr.SenderDisplayName(jid)))
-		candidates := s.mgr.MentionCandidates(jid)
-		if name == "" && len(candidates) > 0 {
-			name = "~" + candidates[0]
-		}
-		for _, candidate := range candidates {
-			if candidate == "" || seen[candidate] {
-				continue
-			}
-			seen[candidate] = true
-			pairs = append(pairs, MentionPair{User: candidate, Name: name})
-		}
-	}
-	return pairs
-}
-
 func (s *Screen) setHeaderAvatar(chat store.Chat) {
-	if pixmap := avatars.Rounded(chat.AvatarPath, 36); pixmap != nil {
+	if pixmap := avatars.Rounded(chat.AvatarPath, 40); pixmap != nil {
 		s.avatar.SetPixmap(pixmap)
 		s.avatar.SetText("")
 		s.avatar.SetStyleSheet("")
+		c := qt.NewQCursor2(qt.PointingHandCursor)
+		s.avatar.SetCursor(c)
+		c.Delete()
+		s.avatar.SetToolTip("Ver foto")
 		return
 	}
 
-	label := strings.TrimPrefix(chat.DisplayName(), "~")
-	initial := "?"
-	for _, r := range label {
-		initial = strings.ToUpper(string(r))
-		break
-	}
 	s.avatar.Clear()
-	s.avatar.SetText(initial)
+	s.avatar.SetText(modal.Initials(chat.DisplayName()))
 	s.avatar.SetStyleSheet(fmt.Sprintf(
-		"background-color:%s;border-radius:18px;color:#ffffff;font-weight:700;font-size:14px;",
+		"background-color:%s;border-radius:20px;color:#ffffff;font-weight:700;font-size:14px;",
 		avatarColor(theme.Current(), chat.JID),
 	))
-}
-
-func avatarColor(t theme.Theme, seed string) string {
-	return theme.AvatarColor(t, seed)
+	c := qt.NewQCursor2(qt.ArrowCursor)
+	s.avatar.SetCursor(c)
+	c.Delete()
+	s.avatar.SetToolTip("")
 }
 
 func (s *Screen) refreshChat() {
+	if s.chat.JID == "" {
+		return
+	}
 	chat, err := s.mgr.Chat(s.chat.JID)
 	if err != nil {
 		return
@@ -1519,350 +2492,86 @@ func (s *Screen) refreshChat() {
 	s.chat = chat
 }
 
-func (s *Screen) showMessageMenu(b *bubble) {
-	if b == nil {
+func (s *Screen) setStatusText(text string) {
+	if s.status == nil {
 		return
 	}
-	menu := qt.NewQMenu(s.root)
-
-	reply := menu.AddActionWithText("Responder")
-	reply.OnTriggered(func() { s.setReply(b.message) })
-
-	reactAction := menu.AddActionWithText("Reagir…")
-	reactAction.OnTriggered(func() { s.showReactionBar(b) })
-
-	if !b.message.Revoked && b.message.Content() != "" {
-		forward := menu.AddActionWithText("Encaminhar…")
-		forward.OnTriggered(func() { s.forwardMessage(b.message) })
-	}
-
-	if b.message.FromMe && b.message.Kind == "text" && !b.message.Revoked {
-		edit := menu.AddActionWithText("Editar")
-		edit.OnTriggered(func() { s.setEdit(b.message) })
-	}
-	if b.message.FromMe && !b.message.Revoked {
-		del := menu.AddActionWithText("Apagar para todos")
-		del.OnTriggered(func() { s.revoke(b) })
-	}
-
-	if b.message.Content() != "" {
-		copyAction := menu.AddActionWithText("Copiar texto")
-		copyAction.OnTriggered(func() {
-			qt.QGuiApplication_Clipboard().SetText(b.message.Content())
-		})
-	}
-
-	starLabel := "Favoritar"
-	if b.message.Starred {
-		starLabel = "Desfavoritar"
-	}
-	star := menu.AddActionWithText(starLabel)
-	star.OnTriggered(func() { s.toggleStar(b) })
-
-	info := menu.AddActionWithText("Informações da mensagem")
-	info.OnTriggered(func() { s.showMessageInfo(b) })
-
-	menu.ExecWithPos(qt.QCursor_Pos())
+	s.status.SetText(text)
+	s.status.SetVisible(text != "")
 }
 
-// showMessageInfo mostra quem recebeu/leu a mensagem e quando.
-func (s *Screen) showMessageInfo(b *bubble) {
-	if b == nil || b.message.ID == "" {
+func (s *Screen) setNotice(text string) {
+	s.notice = text
+	if text == "" {
+		s.noticeTimer.Stop()
+		s.refreshStatus()
 		return
 	}
-	t := theme.Current()
-
-	snippet := store.PlainText(b.message.Content())
-	if runes := []rune(strings.ReplaceAll(snippet, "\n", " ")); len(runes) > 140 {
-		snippet = string(runes[:140]) + "…"
-	}
-	if strings.TrimSpace(snippet) == "" {
-		snippet = "Mensagem sem texto"
-	}
-
-	sentAt := time.UnixMilli(b.message.Timestamp).Format("02/01/2006 às 15:04")
-	shell := modal.NewShell(s.root, "Informações da mensagem", "Enviada em "+sentAt)
-	shell.SetMinimumWidth(460)
-	shell.Resize(480, 600)
-
-	snippetLabel := qt.NewQLabel3(snippet)
-	snippetLabel.SetObjectName(*qt.NewQAnyStringView3("modalCard"))
-	snippetLabel.SetWordWrap(true)
-	shell.Add(snippetLabel.QWidget)
-
-	content := qt.NewQVBoxLayout2()
-	content.SetContentsMargins(0, 2, 0, 0)
-	content.SetSpacing(8)
-
-	receipts, _ := s.mgr.Receipts(b.message.ID)
-	byType := map[string][]store.Receipt{}
-	for _, receipt := range receipts {
-		if receipt.Type == "" {
-			continue
-		}
-		byType[receipt.Type] = append(byType[receipt.Type], receipt)
-	}
-
-	labels := map[string]string{
-		"delivered": "Entregue",
-		"read":      "Lida",
-		"played":    "Ouvida",
-	}
-
-	shown := false
-	for _, category := range []string{"delivered", "read", "played"} {
-		list := byType[category]
-		if len(list) == 0 {
-			continue
-		}
-		shown = true
-		content.AddWidget(modal.Section(fmt.Sprintf("%s (%d)", labels[category], len(list))).QWidget)
-
-		for _, receipt := range list {
-			name := cleanSenderName(s.mgr.SenderDisplayName(receipt.JID))
-			if name == "" {
-				if user := jidUser(receipt.JID); user != "" {
-					name = "~" + user
-				} else {
-					name = receipt.JID
-				}
-			}
-			content.AddWidget(modal.Row(modal.RowOptions{
-				Badge:      name,
-				BadgeColor: theme.AvatarColor(t, receipt.JID),
-				Title:      name,
-				Caption:    time.UnixMilli(receipt.Timestamp).Format("15:04"),
-			}))
-		}
-	}
-
-	if !shown {
-		hint := "Ainda sem confirmações de entrega ou leitura."
-		if !b.message.FromMe {
-			hint = "Mensagem recebida."
-		}
-		content.AddWidget(modal.Hint(hint).QWidget)
-	}
-
-	if summary := reactionSummary(b.reactions); summary != "" {
-		content.AddWidget(modal.Section("Reações").QWidget)
-		reactions := qt.NewQLabel3(summary)
-		reactions.SetObjectName(*qt.NewQAnyStringView3("modalCard"))
-		reactions.SetWordWrap(true)
-		content.AddWidget(reactions.QWidget)
-	}
-
-	content.AddStretch()
-
-	scroll := qt.NewQScrollArea2()
-	scroll.SetWidgetResizable(true)
-	scroll.SetFrameShape(qt.QFrame__NoFrame)
-	scroll.SetHorizontalScrollBarPolicy(qt.ScrollBarAlwaysOff)
-	scrollBody := qt.NewQWidget2()
-	scrollBody.SetLayout(content.QLayout)
-	scroll.SetWidget(scrollBody)
-	scroll.SetStyleSheet("QScrollArea{background:transparent;border:none;}")
-
-	closeBtn := modal.Secondary("Fechar")
-	closeBtn.OnClicked(func() { shell.Accept() })
-
-	shell.AddExpanding(scroll.QWidget)
-	shell.Footer(closeBtn)
-	shell.Exec()
+	s.setStatusText(text)
+	s.noticeTimer.Start(5000)
 }
 
-func (s *Screen) showReactionBar(b *bubble) {
-	if b == nil {
+func (s *Screen) refreshStatus() {
+	if s.chat.JID == "" {
+		s.setStatusText("")
 		return
 	}
-	t := theme.Current()
-	popup := qt.NewQDialog(s.root)
-	popup.SetWindowFlags(qt.Popup | qt.FramelessWindowHint)
-	popup.SetStyleSheet(fmt.Sprintf(
-		"QDialog { background-color:%s; border:1px solid %s; border-radius:20px; }"+
-			"QToolButton { background:transparent; border:none; border-radius:16px; font-size:20px; }"+
-			"QToolButton:hover { background-color:%s; }",
-		t.PanelAlt, theme.RGBA(t.Border, 0.7), theme.RGBA(t.Accent, 0.25),
-	))
-
-	row := qt.NewQHBoxLayout2()
-	row.SetContentsMargins(8, 6, 8, 6)
-	row.SetSpacing(4)
-	for _, emoji := range []string{"👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👏"} {
-		value := emoji
-		btn := qt.NewQToolButton2()
-		btn.SetText(value)
-		btn.SetFixedSize2(34, 34)
-		btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-		btn.OnClicked(func() {
-			popup.Accept()
-			s.react(b, value)
-		})
-		row.AddWidget(btn.QWidget)
+	if s.notice != "" {
+		s.setStatusText(s.notice)
+		return
 	}
-	popup.SetLayout(row.QLayout)
-	popup.AdjustSize()
-
-	pos := qt.QCursor_Pos()
-	popup.Move(pos.X()-popup.Width()/2, pos.Y()-popup.Height()-8)
-	popup.Exec()
-}
-
-func (s *Screen) react(b *bubble, emoji string) {
-	chatJID := s.chat.JID
-	messageID := b.message.ID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := s.mgr.SendReaction(ctx, chatJID, messageID, emoji); err != nil {
-			mainthread.Start(func() { s.setNotice("Falha ao reagir: " + err.Error()) })
+	if s.recorder != nil {
+		s.setStatusText(fmt.Sprintf("Gravando… %d:%02d (Esc cancela)", s.recordSeconds/60, s.recordSeconds%60))
+		return
+	}
+	if s.presenceDot != nil {
+		s.presenceDot.SetVisible(s.presenceOnline && !s.typing)
+	}
+	if s.typing && s.recordingAudio {
+		who := s.typingDisplayName()
+		if who != "" {
+			s.setStatusText(who + " gravando áudio…")
+		} else {
+			s.setStatusText("gravando áudio…")
 		}
-	}()
-}
-
-func (s *Screen) revoke(b *bubble) {
-	if b.message.ID == "" {
 		return
 	}
-	res := modal.Ask(s.root, modal.Confirm{
-		Title:   "Apagar mensagem",
-		Message: "Apagar esta mensagem para todos? Essa ação não pode ser desfeita.",
-		Confirm: "Apagar",
-		Danger:  true,
-	})
-	if !res {
-		return
-	}
-	chatJID := s.chat.JID
-	messageID := b.message.ID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := s.mgr.RevokeMessage(ctx, chatJID, messageID); err != nil {
-			mainthread.Start(func() { s.setNotice("Falha ao apagar: " + err.Error()) })
+	if s.typing {
+		who := s.typingDisplayName()
+		if who != "" {
+			s.setStatusText(who + " digitando…")
+		} else {
+			s.setStatusText("digitando…")
 		}
-	}()
-}
-
-func (s *Screen) toggleStar(b *bubble) {
-	starred := !b.message.Starred
-	if err := s.mgr.StarMessage(b.message.ID, starred); err != nil {
-		s.setNotice("Falha ao favoritar: " + err.Error())
 		return
 	}
-	b.message.Starred = starred
-	b.rebuild(s)
-}
-
-func (s *Screen) forwardMessage(m store.Message) {
-	chats, err := s.mgr.Chats(100)
-	if err != nil || len(chats) == 0 {
+	if s.chat.Kind == "group" {
+		s.setStatusText("grupo")
 		return
 	}
+	switch {
+	case s.presenceOnline:
+		s.setStatusText("online")
+	case s.lastSeen > 0:
+		s.setStatusText(lastSeenText(s.lastSeen))
+	default:
+		s.setStatusText("")
+	}
+}
 
-	shell := modal.NewShell(s.root, "Encaminhar mensagem", "Escolha a conversa que vai receber a mensagem.")
-	shell.SetMinimumWidth(460)
-	shell.Resize(480, 560)
-
-	list := modal.List()
-	for _, chat := range chats {
-		preview := store.PlainText(chat.Preview)
-		preview = strings.ReplaceAll(preview, "\n", " ")
-		if strings.TrimSpace(preview) == "" {
-			preview = "Sem mensagens ainda"
+func (s *Screen) typingDisplayName() string {
+	if s.chat.Kind != "group" || s.typingSender == "" {
+		return ""
+	}
+	if s.mgr != nil {
+		if who := cleanSenderName(s.mgr.SenderDisplayName(s.typingSender)); who != "" {
+			return who
 		}
-		row := modal.Row(modal.RowOptions{
-			Badge:    chat.DisplayName(),
-			Title:    chat.DisplayName(),
-			Subtitle: preview,
-		})
-		item := modal.AddRow(list, row)
-		item.SetData(256, qt.NewQVariant11(chat.JID))
 	}
-
-	forwardBtn := modal.Primary("Encaminhar")
-	forwardBtn.SetEnabled(false)
-
-	sendTo := func(item *qt.QListWidgetItem) {
-		if item == nil {
-			return
-		}
-		v := item.Data(256)
-		if v == nil {
-			return
-		}
-		targetJID := v.ToString()
-		shell.Accept()
-		text := m.Content()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if _, err := s.mgr.SendTextQuoted(ctx, targetJID, text, ""); err != nil {
-				mainthread.Start(func() { s.setNotice("Falha ao encaminhar: " + err.Error()) })
-				return
-			}
-			mainthread.Start(func() { s.setNotice("Mensagem encaminhada") })
-		}()
+	if u := jidUser(s.typingSender); u != "" {
+		return "~" + u
 	}
-	list.OnItemDoubleClicked(sendTo)
-	list.OnItemActivated(sendTo)
-	list.OnItemSelectionChanged(func() {
-		forwardBtn.SetEnabled(list.CurrentItem() != nil)
-	})
-	forwardBtn.SetDefault(true)
-
-	cancelBtn := modal.Secondary("Cancelar")
-	cancelBtn.OnClicked(func() { shell.Reject() })
-	forwardBtn.OnClicked(func() { sendTo(list.CurrentItem()) })
-	shell.Footer(cancelBtn, forwardBtn)
-
-	shell.AddExpanding(list.QWidget)
-	shell.Exec()
-}
-
-// UpdateMessage aplica uma edição/revogação vinda do WhatsApp.
-func (s *Screen) UpdateMessage(m store.Message) {
-	b := s.bubbles[m.ID]
-	if b == nil {
-		return
-	}
-	if m.ChatJID != s.chat.JID {
-		return
-	}
-	b.message = m
-	b.rebuild(s)
-}
-
-// UpdateReactions aplica reações vindas do WhatsApp.
-func (s *Screen) UpdateReactions(messageID string, reactions []store.Reaction) {
-	b := s.bubbles[messageID]
-	if b == nil {
-		return
-	}
-	b.reactions = reactions
-	b.rebuild(s)
-}
-
-func (s *Screen) showAttachMenu() {
-	if s.chat.JID == "" || !s.connected {
-		return
-	}
-	t := theme.Current()
-	menu := qt.NewQMenu(s.root)
-
-	fileAction := menu.AddAction2(icons.AssetColored("attach", t.Muted, 16), "Arquivo…")
-	fileAction.OnTriggered(func() { s.attachFiles() })
-
-	imageAction := menu.AddAction2(icons.AssetColored("image", t.Muted, 16), "Imagem…")
-	imageAction.OnTriggered(func() { s.attachImages() })
-
-	emojiAction := menu.AddAction2(icons.AssetColored("smile", t.Muted, 16), "Emoji…")
-	emojiAction.OnTriggered(func() { s.showEmojiPicker() })
-
-	stickersAction := menu.AddAction2(icons.AssetColored("sticker", t.Muted, 16), "Figurinhas…")
-	stickersAction.OnTriggered(func() { s.showStickerPicker() })
-
-	menu.ExecWithPos(qt.QCursor_Pos())
+	return ""
 }
 
 // jumpToMessage rola até a mensagem citada, carregando páginas antigas se preciso.
@@ -1870,40 +2579,43 @@ func (s *Screen) jumpToMessage(messageID string) {
 	if messageID == "" {
 		return
 	}
-	target := s.bubbles[messageID]
-	for i := 0; target == nil && i < 20; i++ {
-		if !s.moreBtn.IsVisible() || s.oldestTS == 0 {
-			break
-		}
-		s.loadOlder()
-		target = s.bubbles[messageID]
-	}
-	if target == nil {
-		s.setNotice("Mensagem original não encontrada")
-		return
-	}
-
 	s.stickToBottom = false
+	s.autoScrollingDown = false
 	if s.scrollTimer != nil {
 		s.scrollTimer.Stop()
 	}
 
-	// Espera o layout recalcular (principalmente após carregar páginas antigas).
-	s.jumpTarget = target
-	if s.jumpTimer != nil {
-		s.jumpTimer.Start(80)
-	} else {
-		s.applyJump()
+	target := s.bubbles[messageID]
+	if target != nil {
+		s.jumpTarget = target
+		s.jumpTimer.Start(20)
+		return
 	}
+
+	s.pendingJumpID = messageID
+	s.jumpPages = 0
+	if s.loadingInitial {
+		s.setNotice("Procurando mensagem…")
+		return
+	}
+	if s.moreBtn.IsVisible() && s.oldestTS != 0 {
+		s.setNotice("Procurando mensagem…")
+		s.loadOlder()
+		return
+	}
+	s.pendingJumpID = ""
+	s.setNotice("Mensagem original não encontrada")
 }
 
 func (s *Screen) applyJump() {
-	target := s.jumpTarget
-	if target == nil {
+	if s.jumpTarget == nil {
 		return
 	}
+	if s.layout != nil {
+		s.layout.Activate()
+	}
 	if s.scrollBar != nil && s.container != nil {
-		pos := target.root.MapTo2(s.container, qt.NewQPoint2(0, 0)).Y()
+		pos := s.jumpTarget.root.MapTo2(s.container, qt.NewQPoint2(0, 0)).Y()
 		value := pos - 80
 		if value < 0 {
 			value = 0
@@ -1911,11 +2623,39 @@ func (s *Screen) applyJump() {
 		if maximum := s.scrollBar.Maximum(); value > maximum {
 			value = maximum
 		}
-		s.suppressScroll = true
-		s.scrollBar.SetValue(value)
-		s.suppressScroll = false
+		anim.AnimateScroll(s.scrollBar, value, anim.Slow)
 	}
-	target.flash(s)
+	s.jumpTarget.flash(s)
+	s.jumpTarget = nil
+	if s.notice == "Procurando mensagem…" {
+		s.notice = ""
+		s.refreshStatus()
+	}
+}
+
+// JumpToMessage salta para uma mensagem já carregada (ou carrega páginas).
+func (s *Screen) JumpToMessage(messageID string) { s.jumpToMessage(messageID) }
+
+// PreviewMention abre a sugestão de menções (usado por testes/preview).
+func (s *Screen) PreviewMention() {
+	if s.input == nil {
+		return
+	}
+	s.input.SetPlainText("@")
+	s.input.SetFocus()
+}
+
+// ScrollTop posiciona a conversa no topo (usado por testes/preview).
+func (s *Screen) ScrollTop() {
+	if s.scrollBar == nil {
+		return
+	}
+	s.stickToBottom = false
+	s.autoScrollingDown = false
+	s.suppressScroll = true
+	s.scrollBar.SetValue(0)
+	s.suppressScroll = false
+	s.loadOlder()
 }
 
 // JumpToLastQuoted salta para a mensagem citada mais recente (debug/preview).
@@ -1950,1547 +2690,50 @@ func (s *Screen) ShowLastMessageInfo() {
 	}
 }
 
+// ShowMediaPanel abre o painel de compartilhamento em uma aba (testes de UI).
+func (s *Screen) ShowMediaPanel(tab int) { s.showMediaPanel(tab) }
+
 // ShowStickerPicker abre o seletor de figurinhas favoritas.
-func (s *Screen) ShowStickerPicker() { s.showStickerPicker() }
+func (s *Screen) ShowStickerPicker() { s.showMediaPanel(1) }
 
-// showStickerPicker mostra as figurinhas favoritas sincronizadas do celular.
-func (s *Screen) showStickerPicker() {
-	if s.chat.JID == "" || !s.connected {
-		return
-	}
-	stickers, err := s.mgr.StickerFavorites()
-	if err != nil {
-		s.setNotice("Falha ao carregar figurinhas: " + err.Error())
-		return
-	}
-
-	t := theme.Current()
-	popup := qt.NewQDialog(s.root)
-	popup.SetWindowFlags(qt.Popup | qt.FramelessWindowHint)
-	popup.SetStyleSheet(fmt.Sprintf(
-		"QDialog { background-color:%s; border:1px solid %s; border-radius:16px; }"+
-			"QToolButton { background:transparent; border:none; border-radius:12px; }"+
-			"QToolButton:hover { background-color:%s; }"+
-			"QLabel#hint { color:%s; }",
-		t.PanelAlt, theme.RGBA(t.Border, 0.7), theme.RGBA(t.Accent, 0.22), t.Muted,
-	))
-
-	columns := 5
-	const cell = 80
-	const gap = 6
-
-	content := qt.NewQVBoxLayout2()
-	content.SetContentsMargins(12, 10, 12, 12)
-	content.SetSpacing(8)
-
-	title := qt.NewQLabel3("Figurinhas favoritas")
-	title.SetObjectName(*qt.NewQAnyStringView3("hint"))
-	content.AddWidget(title.QWidget)
-
-	var rowLayout *qt.QHBoxLayout
-	column := 0
-	shown := 0
-	flushRow := func() {
-		if rowLayout == nil {
-			return
-		}
-		rowLayout.AddStretch()
-		content.AddLayout(rowLayout.QLayout)
-		rowLayout = nil
-	}
-
-	for _, sticker := range stickers {
-		if sticker.Path == "" || sticker.Lottie {
-			continue
-		}
-		pixmap := avatars.Scaled(sticker.Path, cell, cell)
-		if pixmap == nil {
-			continue
-		}
-
-		if rowLayout == nil {
-			rowLayout = qt.NewQHBoxLayout2()
-			rowLayout.SetContentsMargins(0, 0, 0, 0)
-			rowLayout.SetSpacing(gap)
-		}
-
-		hash := sticker.Hash
-		btn := qt.NewQToolButton2()
-		btn.SetIcon(qt.NewQIcon2(pixmap))
-		btn.SetIconSize(pixmap.Size())
-		btn.SetFixedSize2(cell, cell)
-		btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-		btn.SetToolTip("Enviar figurinha")
-		btn.OnClicked(func() {
-			popup.Accept()
-			s.sendSticker(hash)
-		})
-		rowLayout.AddWidget(btn.QWidget)
-
-		shown++
-		column++
-		if column == columns {
-			flushRow()
-			column = 0
-		}
-	}
-	flushRow()
-
-	if shown == 0 {
-		empty := qt.NewQLabel3("Nenhuma figurinha favorita ainda.\nFavorite figurinhas no WhatsApp do celular\npara elas aparecerem aqui.")
-		empty.SetObjectName(*qt.NewQAnyStringView3("hint"))
-		empty.SetAlignment(qt.AlignCenter)
-		empty.SetWordWrap(true)
-		content.AddWidget(empty.QWidget)
-	}
-
-	popup.SetLayout(content.QLayout)
-	popup.SetFixedWidth(12*2 + columns*cell + (columns-1)*gap)
-	popup.AdjustSize()
-	popup.SetFixedWidth(12*2 + columns*cell + (columns-1)*gap)
-
-	popup.AdjustSize()
-
-	if shot := os.Getenv("ZAPGO_PICKER_SHOT"); shot != "" {
-		popup.Show()
-		for i := 0; i < 10; i++ {
-			qt.QCoreApplication_ProcessEvents()
-		}
-		popup.Grab().Save(shot)
-		popup.Accept()
-		return
-	}
-
-	pos := qt.QCursor_Pos()
-	width := popup.SizeHint().Width()
-	popup.Move(pos.X()-width/2, pos.Y()-popup.SizeHint().Height()-12)
-	popup.Exec()
-}
-
-func (s *Screen) sendSticker(hash string) {
-	if s.chat.JID == "" || !s.connected || hash == "" {
-		return
-	}
-	chatJID := s.chat.JID
-	s.setNotice("Enviando figurinha…")
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		if _, err := s.mgr.SendStickerFavorite(ctx, chatJID, hash); err != nil {
-			mainthread.Start(func() { s.setNotice("Falha ao enviar figurinha: " + err.Error()) })
-			return
-		}
-		mainthread.Start(func() { s.setNotice("") })
-	}()
-}
-
-func (s *Screen) showEmojiPicker() {
-	t := theme.Current()
-	popup := qt.NewQDialog(s.root)
-	popup.SetWindowFlags(qt.Popup | qt.FramelessWindowHint)
-	popup.SetStyleSheet(fmt.Sprintf(
-		"QDialog { background-color:%s; border:1px solid %s; border-radius:14px; }"+
-			"QToolButton { background:transparent; border:none; border-radius:8px; font-size:20px; }"+
-			"QToolButton:hover { background-color:%s; }",
-		t.PanelAlt, theme.RGBA(t.Border, 0.7), theme.RGBA(t.Accent, 0.25),
-	))
-
-	grid := qt.NewQGridLayout2()
-	grid.SetContentsMargins(10, 10, 10, 10)
-	grid.SetSpacing(4)
-	emojis := []string{
-		"😀", "😁", "😂", "🤣", "😊", "😍",
-		"😘", "😎", "🤔", "😅", "👍", "👎",
-		"👏", "🙏", "❤️", "🔥", "🎉", "✅",
-		"❌", "😢", "😭", "😮", "😴", "🤝",
-	}
-	for i, emoji := range emojis {
-		value := emoji
-		btn := qt.NewQToolButton2()
-		btn.SetText(value)
-		btn.SetFixedSize2(36, 36)
-		btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-		btn.OnClicked(func() {
-			s.input.Insert(value)
-			popup.Accept()
-			s.input.SetFocus()
-		})
-		grid.AddWidget2(btn.QWidget, i/6, i%6)
-	}
-	popup.SetLayout(grid.QLayout)
-	popup.AdjustSize()
-
-	pos := qt.QCursor_Pos()
-	popup.Move(pos.X()-popup.Width()/2, pos.Y()-popup.Height()-12)
-	popup.Exec()
-}
-
-func (s *Screen) attachImages() {
-	if s.chat.JID == "" || !s.connected {
-		return
-	}
-	files := qt.QFileDialog_GetOpenFileNames4(
-		s.root, "Enviar imagens", "",
-		"Imagens (*.jpg *.jpeg *.png *.webp *.gif)",
-	)
-	if len(files) > 0 {
-		s.sendFiles(files)
-	}
-}
-
-func (s *Screen) attachFiles() {
-	if s.chat.JID == "" || !s.connected {
-		return
-	}
-	files := qt.QFileDialog_GetOpenFileNames4(
-		s.root, "Enviar arquivos", "",
-		"Mídia (*.jpg *.jpeg *.png *.webp *.gif *.mp4 *.mov *.ogg *.opus *.mp3 *.m4a *.wav);;Todos os arquivos (*)",
-	)
-	if len(files) == 0 {
-		return
-	}
-	s.sendFiles(files)
-}
-
-func (s *Screen) sendFiles(paths []string) {
-	if s.chat.JID == "" || !s.connected || len(paths) == 0 {
-		return
-	}
-
-	caption, ok := modal.Prompt(s.root, "Enviar arquivo", "Legenda (opcional):", "")
-	if !ok {
-		return
-	}
-
-	chatJID := s.chat.JID
-	s.setNotice("Enviando arquivo…")
-
-	go func() {
-		var lastErr error
-		for _, path := range paths {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-			_, err := s.mgr.SendMedia(ctx, chatJID, path, caption, false)
-			cancel()
-			if err != nil {
-				lastErr = err
-				break
-			}
-		}
-
-		mainthread.Start(func() {
-			if lastErr != nil {
-				s.setNotice("Falha ao enviar: " + lastErr.Error())
-			} else {
-				s.setNotice("")
-			}
-		})
-	}()
-}
-
-func (s *Screen) toggleRecording() {
-	if s.recorder != nil {
-		s.finishRecording()
-		return
-	}
-	if s.chat.JID == "" || !s.connected {
-		return
-	}
-
-	rec, err := startRecording()
-	if err != nil {
-		s.setNotice("Microfone indisponível: " + err.Error())
-		return
-	}
-	s.recorder = rec
-	s.recordSeconds = 0
-	s.record.SetIcon(icons.Asset("stop"))
-	s.record.SetToolTip("Parar gravação (0:00)")
-	s.record.SetStyleSheet("QToolButton{background:#8f2f4d;border-radius:10px;}")
-	s.recordTimer.Start(1000)
-	s.refreshStatus()
-	s.attach.SetEnabled(false)
-	s.send.SetEnabled(false)
-	s.input.SetEnabled(false)
-}
-
-func (s *Screen) finishRecording() {
-	rec := s.recorder
-	s.recorder = nil
-	s.recordTimer.Stop()
-	s.record.SetIcon(icons.Asset("mic"))
-	s.record.SetToolTip("Gravar mensagem de voz")
-	s.record.SetStyleSheet("")
-	s.attach.SetEnabled(s.connected && s.chat.JID != "")
-	s.send.SetEnabled(s.connected && s.chat.JID != "")
-	s.input.SetEnabled(s.connected && s.chat.JID != "")
-
-	if rec == nil {
-		return
-	}
-
-	path, err := rec.Stop()
-	if err != nil {
-		s.setNotice("Falha na gravação: " + err.Error())
-		return
-	}
-	if info, statErr := os.Stat(path); statErr != nil || info.Size() == 0 {
-		_ = os.Remove(path)
-		s.setNotice("Gravação vazia")
-		return
-	}
-
-	chatJID := s.chat.JID
-	s.setNotice("Enviando áudio…")
-	go func() {
-		defer os.Remove(path)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		_, err := s.mgr.SendMedia(ctx, chatJID, path, "", true)
-
-		mainthread.Start(func() {
-			if err != nil {
-				s.setNotice("Falha ao enviar áudio: " + err.Error())
-				return
-			}
-			s.setNotice("")
-		})
-	}()
-}
-
-func (s *Screen) enableDrops(w *qt.QWidget) {
-	w.SetAcceptDrops(true)
-	w.OnDragEnterEvent(func(super func(event *qt.QDragEnterEvent), event *qt.QDragEnterEvent) {
-		if event.MimeData().HasUrls() {
-			event.AcceptProposedAction()
-			return
-		}
-		super(event)
-	})
-	w.OnDropEvent(func(super func(event *qt.QDropEvent), event *qt.QDropEvent) {
-		if !event.MimeData().HasUrls() {
-			super(event)
-			return
-		}
-		var paths []string
-		for _, url := range event.MimeData().Urls() {
-			if path := url.ToLocalFile(); path != "" {
-				paths = append(paths, path)
-			}
-		}
-		event.AcceptProposedAction()
-		s.sendFiles(paths)
-	})
-}
-
-func (s *Screen) setComposerEnabled(enabled bool) {
-	s.input.SetEnabled(enabled)
-	s.attach.SetEnabled(enabled)
-	s.record.SetEnabled(enabled)
-	s.send.SetEnabled(enabled)
-	if enabled {
-		s.input.SetFocus()
-	}
-}
-
-func (s *Screen) setNotice(text string) {
-	s.notice = text
-	if text == "" {
-		s.noticeTimer.Stop()
-		s.refreshStatus()
-		return
-	}
-	s.status.SetText(text)
-	s.noticeTimer.Start(5000)
-}
-
-func (s *Screen) refreshStatus() {
+// PreviewAppend adiciona uma mensagem local para inspecionar animações em testes/preview.
+func (s *Screen) PreviewAppend(text string, fromMe bool) {
 	if s.chat.JID == "" {
-		s.status.SetText("")
 		return
 	}
-	if s.notice != "" {
-		s.status.SetText(s.notice)
+	m := store.Message{
+		ID:        "preview-" + fmt.Sprint(time.Now().UnixNano()),
+		ChatJID:   s.chat.JID,
+		FromMe:    fromMe,
+		Timestamp: time.Now().UnixMilli(),
+		Kind:      "text",
+		Text:      text,
+	}
+	s.Append(m)
+}
+
+// PreviewComposer preenche o campo com texto multilinha (testes/preview).
+func (s *Screen) PreviewComposer(text string) {
+	if s.input == nil {
 		return
 	}
-	if s.recorder != nil {
-		s.status.SetText(fmt.Sprintf("Gravando… %d:%02d", s.recordSeconds/60, s.recordSeconds%60))
-		return
-	}
-	if s.presenceDot != nil {
-		s.presenceDot.SetVisible(s.presenceOnline && !s.typing)
-	}
-	if s.typing {
-		if s.chat.Kind == "group" && s.typingSender != "" {
-			who := ""
-			if s.mgr != nil {
-				who = cleanSenderName(s.mgr.SenderDisplayName(s.typingSender))
-			}
-			if who == "" {
-				if u := jidUser(s.typingSender); u != "" {
-					who = "~" + u
-				}
-			}
-			if who != "" {
-				s.status.SetText(who + " digitando…")
-			} else {
-				s.status.SetText("digitando…")
-			}
-		} else {
-			s.status.SetText("digitando…")
-		}
-		return
-	}
-	if s.chat.Kind == "group" {
-		s.status.SetText("grupo")
-		return
-	}
-	switch {
-	case s.presenceOnline:
-		s.status.SetText("online")
-	case s.lastSeen > 0:
-		s.status.SetText(lastSeenText(s.lastSeen))
-	default:
-		s.status.SetText("")
-	}
+	s.fillingInput = true
+	s.input.SetPlainText(text)
+	s.fillingInput = false
+	s.resizeComposer()
+	s.input.SetFocus()
 }
 
-type bubble struct {
-	root          *qt.QWidget
-	inner         *qt.QFrame
-	content       *qt.QVBoxLayout
-	replyBadge    *qt.QLabel
-	flashTimer    *qt.QTimer
-	quote         *qt.QFrame
-	quoteText     *qt.QLabel
-	quoteRaw      string
-	snapTimer     *qt.QTimer
-	screen        *Screen
-	message       store.Message
-	media         store.Media
-	group         bool
-	compactSender bool
-	inlineMeta    bool
-	mentions      []string
-
-	text   *qt.QLabel
-	meta   *qt.QLabel
-	ticks  *tickMarks
-	inline *qt.QWidget
-
-	playBtn     *qt.QToolButton
-	reactionLbl *qt.QLabel
-	reactions   []store.Reaction
-
-	pendingOpen   bool
-	pendingPlay   bool
-	downloadTried bool
-
-	swipeTracking bool
-	swipeReady    bool
-	swipeStartX   int
-	swipeOffset   int
-	baseInnerX    int
-	baseInnerY    int
-}
-
-func (b *bubble) build(s *Screen) {
-	t := theme.Current()
-	plainSticker := b.message.Kind == "sticker" && !b.message.Revoked && b.message.QuotedID == ""
-	if plainSticker {
-		b.inner.SetStyleSheet(s.styleSticker)
-		b.content.SetContentsMargins(4, 2, 4, 2)
-	} else if b.message.FromMe {
-		b.inner.SetStyleSheet(s.styleOut)
-		b.content.SetContentsMargins(11, 6, 11, 6)
-	} else {
-		b.inner.SetStyleSheet(s.styleIn)
-		b.content.SetContentsMargins(11, 6, 11, 6)
+func elideLabel(label *qt.QLabel, text string, fallback int) string {
+	if label == nil {
+		return text
 	}
-
-	b.text = nil
-	b.meta = nil
-	b.ticks = nil
-	b.playBtn = nil
-	b.reactionLbl = nil
-	b.quote = nil
-	b.inline = nil
-	b.quoteText = nil
-	b.quoteRaw = ""
-	b.inlineMeta = false
-	clearLayout(b.content.QLayout)
-
-	if b.group && !b.message.FromMe && !b.compactSender && !plainSticker {
-		if senderName := bubbleSender(b.message); senderName != "" {
-			sender := qt.NewQLabel3(senderName)
-			sender.SetObjectName(*qt.NewQAnyStringView3("bubbleSender"))
-			sender.SetStyleSheet(fmt.Sprintf(
-				"color:%s;font-size:12px;font-weight:700;background:transparent;border:none;",
-				avatarColor(t, b.message.SenderJID),
-			))
-			sender.SetWordWrap(false)
-			sender.SetAttribute(qt.WA_TransparentForMouseEvents)
-			b.content.AddWidget(sender.QWidget)
-		}
+	width := label.Width()
+	if width < 60 {
+		width = fallback
 	}
-
-	if b.message.Forwarded > 0 && !b.message.Revoked {
-		fwText := "↪ Encaminhada"
-		if b.message.Forwarded >= 2 {
-			fwText = "↪↪ Encaminhada com frequência"
-		}
-		fw := qt.NewQLabel3(fwText)
-		fw.SetObjectName(*qt.NewQAnyStringView3("forwardedLabel"))
-		fw.SetAttribute(qt.WA_TransparentForMouseEvents)
-		b.content.AddWidget(fw.QWidget)
+	if metrics := label.FontMetrics(); metrics != nil {
+		return metrics.ElidedText(text, qt.ElideRight, width)
 	}
-
-	if b.message.QuotedID != "" && !b.message.Revoked {
-		quotePairs := s.mentionPairs(s.mentionCache[b.message.QuotedID])
-		if len(quotePairs) == 0 && b.group {
-			quotePairs = s.mentionPairsFromText(b.message.QuotedText)
-		}
-		quotedID := b.message.QuotedID
-		if quote := quoteBlock(b.message, quotePairs, func() {
-			s.jumpToMessage(quotedID)
-		}); quote != nil {
-			b.quote = quote.frame
-			b.quoteText = quote.text
-			b.quoteRaw = quote.text.Text()
-			b.content.AddWidget(quote.frame.QWidget)
-		}
-	}
-
-	if area := s.buildMedia(b); area != nil {
-		b.content.AddWidget(area)
-	}
-
-	content := ""
-	switch b.message.Kind {
-	case "image", "video", "voice", "audio", "document", "sticker":
-		content = strings.TrimSpace(b.message.Caption)
-		if b.message.Revoked {
-			content = b.message.Content()
-		}
-	default:
-		content = b.message.Content()
-	}
-
-	b.meta = qt.NewQLabel3(metaText(b.message))
-	b.meta.SetObjectName(*qt.NewQAnyStringView3("bubbleMeta"))
-	b.meta.SetAlignment(qt.AlignRight | qt.AlignBottom)
-	b.meta.SetAttribute(qt.WA_TransparentForMouseEvents)
-	if b.message.FromMe {
-		doubled, read := tickState(b.message.Status)
-		b.ticks = newTickMarks(doubled, read)
-	}
-	if plainSticker {
-		b.meta.SetStyleSheet(fmt.Sprintf(
-			"background-color:%s;color:%s;border-radius:8px;padding:1px 6px;font-size:10px;",
-			theme.RGBA(t.Panel, 0.72), t.Muted,
-		))
-	}
-
-	pairs := s.mentionPairs(b.mentions)
-	if b.group && !b.message.FromMe {
-		// Completa com menções que não vieram nos metadados (mensagens antigas
-		// ou JIDs que o WhatsApp não incluiu).
-		pairs = append(pairs, s.mentionPairsFromText(content)...)
-	}
-	mentionHTML, hasMentions := renderMessageHTML(content, pairs)
-
-	canInline := content != "" &&
-		b.message.Kind == "text" &&
-		b.message.QuotedID == "" &&
-		b.message.Forwarded == 0 &&
-		!hasMentions &&
-		!strings.Contains(content, "\n") &&
-		len([]rune(content)) <= 24
-
-	if content != "" {
-		b.text = qt.NewQLabel3("")
-		b.text.SetWordWrap(!canInline)
-		b.text.SetMaximumWidth(520)
-		// Texto selecionável e links clicáveis (o slide continua valendo nas
-		// áreas não textuais da bolha).
-		b.text.SetOpenExternalLinks(true)
-		b.text.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.LinksAccessibleByMouse)
-		b.text.OnContextMenuEvent(func(super func(event *qt.QContextMenuEvent), event *qt.QContextMenuEvent) {
-			s.showMessageMenu(b)
-		})
-		b.text.OnMouseReleaseEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-			super(event)
-			if event.Button() != qt.LeftButton || b.text == nil {
-				return
-			}
-			if b.text.HasSelectedText() {
-				selected := strings.TrimSpace(b.text.SelectedText())
-				if selected != "" {
-					qt.QGuiApplication_Clipboard().SetText(selected)
-					s.setNotice("Texto selecionado copiado")
-				}
-			}
-		})
-
-		// Menções viram HTML com destaque; sem menções, texto puro quando possível.
-		if hasMentions {
-			b.text.SetTextFormat(qt.RichText)
-			b.text.SetText(mentionHTML)
-		} else if needsRichText(content) {
-			b.text.SetTextFormat(qt.RichText)
-			b.text.SetText(whatsappHTML(content))
-		} else {
-			b.text.SetTextFormat(qt.PlainText)
-			b.text.SetText(content)
-		}
-
-		if b.message.Revoked {
-			b.text.SetStyleSheet("font-style:italic;color:#9fb8b0;")
-		}
-	}
-
-	if canInline {
-		b.inlineMeta = true
-		inlineRow := qt.NewQWidget2()
-		inlineRow.SetAttribute(qt.WA_TransparentForMouseEvents)
-		inlineLayout := qt.NewQHBoxLayout2()
-		inlineLayout.SetContentsMargins(0, 1, 0, 1)
-		inlineLayout.SetSpacing(10)
-		inlineLayout.AddWidget2(b.text.QWidget, 1)
-		inlineLayout.AddWidget3(b.meta.QWidget, 0, qt.AlignRight|qt.AlignBottom)
-		if tickWidget := b.ticks.widgetOrNil(); tickWidget != nil {
-			inlineLayout.AddWidget3(tickWidget, 0, qt.AlignRight|qt.AlignBottom)
-		}
-		inlineRow.SetLayout(inlineLayout.QLayout)
-		b.inline = inlineRow
-		b.content.AddWidget(inlineRow)
-	} else {
-		if b.text != nil {
-			b.content.AddWidget(b.text.QWidget)
-		}
-		metaRow := qt.NewQWidget2()
-		metaRow.SetAttribute(qt.WA_TransparentForMouseEvents)
-		metaLayout := qt.NewQHBoxLayout2()
-		metaLayout.SetContentsMargins(0, 0, 0, 0)
-		metaLayout.SetSpacing(4)
-		metaLayout.AddStretch()
-		metaLayout.AddWidget(b.meta.QWidget)
-		if tickWidget := b.ticks.widgetOrNil(); tickWidget != nil {
-			metaLayout.AddWidget3(tickWidget, 0, qt.AlignVCenter)
-		}
-		metaRow.SetLayout(metaLayout.QLayout)
-		b.content.AddWidget(metaRow)
-	}
-
-	if summary := reactionSummary(b.reactions); summary != "" {
-		b.reactionLbl = qt.NewQLabel3(summary)
-		b.reactionLbl.SetObjectName(*qt.NewQAnyStringView3("reactionPill"))
-		b.reactionLbl.SetAlignment(qt.AlignLeft | qt.AlignVCenter)
-		b.reactionLbl.SetAttribute(qt.WA_TransparentForMouseEvents)
-		b.content.AddWidget3(b.reactionLbl.QWidget, 0, qt.AlignLeft)
-	}
-
-	b.applyWidth()
-}
-
-func (b *bubble) applyWidth() {
-	width := 0
-	switch b.message.Kind {
-	case "image":
-		width = 300
-		if b.media.Width > 0 && b.media.Height > 0 {
-			scale := math.Min(320.0/float64(b.media.Width), 440.0/float64(b.media.Height))
-			if scale > 1 {
-				scale = 1
-			}
-			width = int(float64(b.media.Width)*scale) + 22
-			if width < 180 {
-				width = 180
-			}
-		}
-	case "sticker":
-		width = 178
-	case "video":
-		width = 320
-	case "voice", "audio":
-		width = 260
-	case "document":
-		width = 320
-	}
-
-	if content := b.message.Content(); content != "" && b.message.Kind == "text" {
-		w := 0
-		if b.text != nil {
-			metrics := b.text.FontMetrics()
-			if metrics != nil {
-				w = metrics.HorizontalAdvance(strings.ReplaceAll(content, "\n", " "))
-			}
-		}
-		if w <= 0 {
-			w = bubbleWidth(content)
-		} else {
-			w += 26 // margens internas da bolha
-		}
-
-		if b.inlineMeta && b.inline != nil {
-			// Deixa o layout dizer a largura real (texto + horário + ticks).
-			if hint := b.inline.SizeHint(); hint != nil {
-				w = hint.Width() + 26
-			}
-		}
-
-		if b.group && !b.message.FromMe && !b.compactSender {
-			sw := 0
-			if b.text != nil {
-				if metrics := b.text.FontMetrics(); metrics != nil {
-					sw = metrics.HorizontalAdvance(bubbleSender(b.message)) + 28
-				}
-			}
-			if sw > w {
-				w = sw
-			}
-		}
-		if b.message.Forwarded >= 2 && w < 220 {
-			w = 220
-		} else if b.message.Forwarded == 1 && w < 140 {
-			w = 140
-		}
-		if w > width {
-			width = w
-		}
-	} else if caption := strings.TrimSpace(b.message.Caption); caption != "" {
-		if w := bubbleWidth(caption); w > width {
-			width = w
-		}
-	}
-
-	if b.message.QuotedID != "" && width < 190 {
-		width = 190
-	}
-	if width < 92 {
-		width = 92
-	}
-	if width > 520 {
-		width = 520
-	}
-	if b.screen != nil && b.screen.scroll != nil {
-		if available := b.screen.scroll.Viewport().Width() - 44; available > 140 && width > available {
-			width = available
-		}
-	}
-
-	if b.quote != nil {
-		quoteWidth := width - 22
-		if quoteWidth < 120 {
-			quoteWidth = 120
-		}
-		b.quote.SetFixedWidth(quoteWidth)
-		if b.quoteText != nil {
-			inner := quoteWidth - 24
-			if inner < 40 {
-				inner = 40
-			}
-			chars := inner / 7
-			if chars < 8 {
-				chars = 8
-			}
-			b.quoteText.SetText(elideText(b.quoteRaw, chars))
-			b.quoteText.SetFixedWidth(inner)
-		}
-	}
-
-	b.inner.SetFixedWidth(width)
-	if b.text != nil && !b.inlineMeta {
-		b.text.SetMinimumWidth(0)
-		b.text.SetMaximumWidth(width - 22)
-		b.text.SetFixedWidth(width - 22)
-	}
-}
-
-func (b *bubble) rebuild(s *Screen) {
-	b.downloadTried = true
-	b.build(s)
-}
-
-// flash destaca a bolha por alguns instantes ao pular para uma mensagem.
-func (b *bubble) flash(s *Screen) {
-	if b == nil || b.inner == nil {
-		return
-	}
-	base := s.styleIn
-	selector := "QFrame#bubbleIn"
-	if b.message.FromMe {
-		base = s.styleOut
-		selector = "QFrame#bubbleOut"
-	}
-	b.inner.SetStyleSheet(base + fmt.Sprintf(
-		"%s { border: 1.5px solid %s; }", selector, theme.Current().Accent,
-	))
-	if b.flashTimer == nil {
-		b.flashTimer = qt.NewQTimer2(b.inner.QObject)
-		b.flashTimer.SetSingleShot(true)
-		b.flashTimer.OnTimeout(func() {
-			base := s.styleIn
-			if b.message.FromMe {
-				base = s.styleOut
-			}
-			b.inner.SetStyleSheet(base)
-		})
-	}
-	b.flashTimer.Start(1400)
-}
-
-func (b *bubble) refreshMeta() {
-	if b.meta == nil {
-		return
-	}
-	b.meta.SetText(metaText(b.message))
-	if b.message.FromMe {
-		doubled, read := tickState(b.message.Status)
-		b.ticks.set(doubled, read)
-	}
-}
-
-func (s *Screen) buildMedia(b *bubble) *qt.QWidget {
-	if b.message.Revoked {
-		return nil
-	}
-	switch b.message.Kind {
-	case "image", "sticker", "video", "voice", "audio", "document":
-	default:
-		return nil
-	}
-
-	area := qt.NewQWidget2()
-	layout := qt.NewQVBoxLayout2()
-	layout.SetContentsMargins(0, 0, 0, 0)
-	layout.SetSpacing(4)
-	area.SetLayout(layout.QLayout)
-
-	media := b.media
-	downloaded := media.Downloaded && media.Path != ""
-
-	if b.message.ViewOnce {
-		label := "Abrir mídia de visualização única"
-		if media.Downloaded {
-			label = "Abrir mídia (visualização única)"
-		}
-		btn := qt.NewQPushButton3(label)
-		btn.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-		btn.OnClicked(func() {
-			if downloaded {
-				s.openMedia(b)
-				return
-			}
-			s.downloadMedia(b, true, false)
-		})
-		layout.AddWidget(btn.QWidget)
-		return area
-	}
-
-	switch b.message.Kind {
-	case "image", "sticker":
-		maxW := 320
-		maxH := 440
-		isSticker := b.message.Kind == "sticker"
-		if isSticker {
-			maxW = 170
-			maxH = 170
-		}
-		showPath := ""
-		if downloaded {
-			showPath = media.Path
-		} else if media.ThumbPath != "" {
-			showPath = media.ThumbPath
-		}
-		if showPath != "" {
-			title := "Imagem"
-			if isSticker {
-				title = "Figurinha"
-			}
-			if w := mediaPreviewWidget(showPath, maxW, maxH, isSticker, func() {
-				if downloaded {
-					mediaview.ShowImage(s.root, media.Path, title)
-					return
-				}
-				s.downloadMedia(b, true, false)
-			}); w != nil {
-				layout.AddWidget(w)
-			}
-		}
-		if !downloaded {
-			if !b.downloadTried {
-				b.downloadTried = true
-				s.mgr.EnsureMedia(b.message.ID)
-			} else {
-				btn := qt.NewQPushButton3(downloadLabel(media, b.message.Kind))
-				btn.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-				btn.OnClicked(func() { s.downloadMedia(b, true, false) })
-				layout.AddWidget(btn.QWidget)
-			}
-		}
-
-	case "video":
-		if media.ThumbPath != "" {
-			if btn := imageButton(media.ThumbPath, 320, 220, func() {
-				if downloaded {
-					mediaview.ShowVideo(s.root, media.Path, "Vídeo")
-					return
-				}
-				s.downloadMedia(b, true, false)
-			}); btn != nil {
-				layout.AddWidget(btn.QWidget)
-			}
-		}
-
-		label := downloadLabel(media, "video")
-		if downloaded {
-			label = "Reproduzir vídeo"
-			if media.DurationMs > 0 {
-				label += " · " + formatDuration(media.DurationMs)
-			}
-		}
-		btn := qt.NewQPushButton3(label)
-		btn.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-		btn.OnClicked(func() {
-			if downloaded {
-				mediaview.ShowVideo(s.root, media.Path, "Vídeo")
-				return
-			}
-			s.downloadMedia(b, true, false)
-		})
-		layout.AddWidget(btn.QWidget)
-
-	case "voice", "audio":
-		row := qt.NewQWidget2()
-		rowLayout := qt.NewQHBoxLayout2()
-		rowLayout.SetContentsMargins(0, 0, 0, 0)
-		rowLayout.SetSpacing(8)
-
-		play := qt.NewQToolButton2()
-		play.SetObjectName(*qt.NewQAnyStringView3("audioBtn"))
-		play.SetIconSize(qt.NewQSize2(18, 18))
-		play.SetFixedSize2(32, 32)
-		audioColor := theme.Current().BubbleInText
-		if b.message.FromMe {
-			audioColor = theme.Current().BubbleOutText
-		}
-		if downloaded {
-			play.SetIcon(icons.AssetColored("play", audioColor, 18))
-			play.SetToolTip("Reproduzir")
-			if s.activeAudio == b && s.player != nil && s.player.PlaybackState() == multimedia.QMediaPlayer__PlayingState {
-				play.SetIcon(icons.AssetColored("pause", audioColor, 18))
-				play.SetToolTip("Pausar")
-			}
-		} else {
-			play.SetIcon(icons.AssetColored("download", audioColor, 18))
-			play.SetToolTip(downloadLabel(media, "audio"))
-		}
-		play.OnClicked(func() {
-			if downloaded {
-				s.playAudio(b)
-				return
-			}
-			s.downloadMedia(b, false, true)
-		})
-		b.playBtn = play
-
-		wave := qt.NewQLabel3(shortWaveform(media.Waveform))
-		wave.SetStyleSheet("color:#7fd1b0;font-size:13px;")
-		wave.SetFixedWidth(118)
-
-		duration := qt.NewQLabel3(formatDuration(media.DurationMs))
-		duration.SetObjectName(*qt.NewQAnyStringView3("hint"))
-
-		rowLayout.AddWidget(play.QWidget)
-		rowLayout.AddWidget(wave.QWidget)
-		rowLayout.AddWidget(duration.QWidget)
-		rowLayout.AddStretch()
-		row.SetLayout(rowLayout.QLayout)
-		layout.AddWidget(row)
-
-	case "document":
-		name := media.FileName
-		if strings.TrimSpace(name) == "" {
-			name = "documento"
-		}
-		nameLabel := qt.NewQLabel3(name)
-		nameLabel.SetStyleSheet("font-weight:600;")
-		nameLabel.SetWordWrap(true)
-		layout.AddWidget(nameLabel.QWidget)
-
-		label := downloadLabel(media, "document")
-		if downloaded {
-			label = "Abrir documento"
-		}
-		btn := qt.NewQPushButton3(label)
-		btn.SetObjectName(*qt.NewQAnyStringView3("secondary"))
-		btn.OnClicked(func() {
-			if downloaded {
-				if err := mediaview.OpenDocument(media.Path); err != nil {
-					s.setNotice(err.Error())
-				}
-				return
-			}
-			s.downloadMedia(b, true, false)
-		})
-		layout.AddWidget(btn.QWidget)
-	}
-
-	return area
-}
-
-func (s *Screen) downloadMedia(b *bubble, openAfter, playAfter bool) {
-	if b.message.ID == "" {
-		return
-	}
-	b.pendingOpen = openAfter
-	b.pendingPlay = playAfter
-	s.setNotice("Baixando mídia…")
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		_, err := s.mgr.DownloadMedia(ctx, b.message.ID)
-		if err != nil {
-			mainthread.Start(func() {
-				s.setNotice("Falha ao baixar: " + err.Error())
-			})
-		}
-	}()
-}
-
-func (s *Screen) openMedia(b *bubble) {
-	media := b.media
-	switch b.message.Kind {
-	case "image", "sticker":
-		if media.Path != "" {
-			mediaview.ShowImage(s.root, media.Path, "Imagem")
-		}
-	case "video":
-		if media.Path != "" {
-			mediaview.ShowVideo(s.root, media.Path, "Vídeo")
-		}
-	case "document":
-		if media.Path != "" {
-			if err := mediaview.OpenDocument(media.Path); err != nil {
-				s.setNotice(err.Error())
-			}
-		}
-	}
-}
-
-// ensurePlayer cria o player de áudio sob demanda (evita carregar o backend de
-// mídia do Qt na inicialização, economizando memória).
-func (s *Screen) ensurePlayer() {
-	if s.player != nil {
-		return
-	}
-	s.audioOut = multimedia.NewQAudioOutput3(s.root.QObject)
-	s.player = multimedia.NewQMediaPlayer2(s.root.QObject)
-	s.player.SetAudioOutput(s.audioOut)
-	s.player.OnPlaybackStateChanged(func(state multimedia.QMediaPlayer__PlaybackState) {
-		if s.activeAudio == nil || s.activeAudio.playBtn == nil {
-			return
-		}
-		color := theme.Current().BubbleInText
-		if s.activeAudio.message.FromMe {
-			color = theme.Current().BubbleOutText
-		}
-		if state == multimedia.QMediaPlayer__PlayingState {
-			s.activeAudio.playBtn.SetIcon(icons.AssetColored("pause", color, 18))
-			s.activeAudio.playBtn.SetToolTip("Pausar")
-		} else {
-			s.activeAudio.playBtn.SetIcon(icons.AssetColored("play", color, 18))
-			s.activeAudio.playBtn.SetToolTip("Reproduzir")
-		}
-	})
-}
-
-func (s *Screen) playAudio(b *bubble) {
-	if b.media.Path == "" {
-		s.downloadMedia(b, false, true)
-		return
-	}
-	s.ensurePlayer()
-
-	playing := s.player.PlaybackState() == multimedia.QMediaPlayer__PlayingState
-	if s.activeAudio == b {
-		if playing {
-			s.player.Pause()
-		} else {
-			s.player.Play()
-		}
-		return
-	}
-
-	if s.activeAudio != nil && s.activeAudio.playBtn != nil {
-		color := theme.Current().BubbleInText
-		if s.activeAudio.message.FromMe {
-			color = theme.Current().BubbleOutText
-		}
-		s.activeAudio.playBtn.SetIcon(icons.AssetColored("play", color, 18))
-		s.activeAudio.playBtn.SetToolTip("Reproduzir")
-	}
-	s.player.Stop()
-	s.activeAudio = b
-	s.player.SetSource(qt.QUrl_FromLocalFile(b.media.Path))
-	s.player.Play()
-}
-
-func (s *Screen) stopAudio() {
-	if s.player == nil {
-		return
-	}
-	s.player.Stop()
-	if s.activeAudio != nil && s.activeAudio.playBtn != nil {
-		color := theme.Current().BubbleInText
-		if s.activeAudio.message.FromMe {
-			color = theme.Current().BubbleOutText
-		}
-		s.activeAudio.playBtn.SetIcon(icons.AssetColored("play", color, 18))
-		s.activeAudio.playBtn.SetToolTip("Reproduzir")
-	}
-	s.activeAudio = nil
-}
-
-func imageButton(path string, maxWidth, maxHeight int, onClick func()) *qt.QToolButton {
-	scaled := avatars.Scaled(path, maxWidth, maxHeight)
-	if scaled == nil {
-		return nil
-	}
-
-	btn := qt.NewQToolButton2()
-	btn.SetIcon(qt.NewQIcon2(scaled))
-	btn.SetIconSize(scaled.Size())
-	btn.SetFixedSize2(scaled.Width(), scaled.Height())
-	btn.SetAutoRaise(true)
-	btn.SetObjectName(*qt.NewQAnyStringView3("mediaImage"))
-	btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-	btn.OnClicked(onClick)
-	return btn
-}
-
-func mediaPreviewWidget(path string, maxWidth, maxHeight int, isSticker bool, onClick func()) *qt.QWidget {
-	if imageWidth, imageHeight := avatars.Size(path); imageWidth > 0 && imageHeight > 0 {
-		scale := math.Min(float64(maxWidth)/float64(imageWidth), float64(maxHeight)/float64(imageHeight))
-		if scale > 1 {
-			scale = 1
-		}
-		previewW := int(float64(imageWidth) * scale)
-		previewH := int(float64(imageHeight) * scale)
-		if previewW < 32 {
-			previewW = 32
-		}
-		if previewH < 32 {
-			previewH = 32
-		}
-
-		if isAnimatedFile(path) {
-			label := qt.NewQLabel3("")
-			label.SetFixedSize2(previewW, previewH)
-			label.SetAlignment(qt.AlignCenter)
-			label.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-			if !isSticker {
-				label.SetObjectName(*qt.NewQAnyStringView3("mediaImage"))
-			} else {
-				label.SetStyleSheet("background:transparent;border:none;")
-			}
-
-			movie := qt.NewQMovie8(path, nil, label.QObject)
-			if movie.IsValid() {
-				movie.SetCacheMode(qt.QMovie__CacheNone)
-				movie.SetScaledSize(qt.NewQSize2(previewW, previewH))
-				label.SetMovie(movie)
-				movie.Start()
-				label.OnMousePressEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-					if event.Button() == qt.LeftButton && onClick != nil {
-						onClick()
-						return
-					}
-					super(event)
-				})
-				return label.QWidget
-			}
-			label.DeleteLater()
-		}
-	}
-
-	scaled := avatars.Scaled(path, maxWidth, maxHeight)
-	if scaled == nil {
-		return nil
-	}
-
-	btn := qt.NewQToolButton2()
-	btn.SetIcon(qt.NewQIcon2(scaled))
-	btn.SetIconSize(scaled.Size())
-	btn.SetFixedSize2(scaled.Width(), scaled.Height())
-	btn.SetAutoRaise(true)
-	btn.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-	if isSticker {
-		btn.SetStyleSheet("QToolButton { background:transparent; border:none; }")
-	} else {
-		btn.SetObjectName(*qt.NewQAnyStringView3("mediaImage"))
-	}
-	btn.OnClicked(onClick)
-	return btn.QWidget
-}
-
-func isAnimatedFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-
-	var header [64]byte
-	n, _ := f.Read(header[:])
-	data := string(header[:n])
-	if strings.HasPrefix(data, "GIF8") {
-		return true
-	}
-	if strings.HasPrefix(data, "RIFF") && strings.Contains(data, "WEBP") && strings.Contains(data, "ANIM") {
-		return true
-	}
-	return false
-}
-
-func downloadLabel(media store.Media, kind string) string {
-	label := "Baixar mídia"
-	switch kind {
-	case "image":
-		label = "Baixar imagem"
-	case "sticker":
-		label = "Baixar figurinha"
-	case "video":
-		label = "Baixar vídeo"
-	case "voice":
-		label = "Baixar áudio"
-	case "audio":
-		label = "Baixar áudio"
-	case "document":
-		label = "Baixar documento"
-	}
-	if media.Size > 0 {
-		label += " · " + formatSize(media.Size)
-	}
-	return label
-}
-
-func formatSize(bytes int64) string {
-	const (
-		kb = 1024
-		mb = 1024 * kb
-	)
-	switch {
-	case bytes >= mb:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/mb)
-	case bytes >= kb:
-		return fmt.Sprintf("%.0f KB", float64(bytes)/kb)
-	default:
-		return fmt.Sprintf("%d B", bytes)
-	}
-}
-
-func formatDuration(ms int64) string {
-	total := ms / 1000
-	if total < 0 {
-		total = 0
-	}
-	return fmt.Sprintf("%d:%02d", total/60, total%60)
-}
-
-func shortWaveform(waveform []byte) string {
-	text := []rune(waveformText(waveform))
-	if len(text) > 22 {
-		text = text[:22]
-	}
-	return string(text)
-}
-
-func waveformText(waveform []byte) string {
-	blocks := []rune("▁▂▃▄▅▆▇█")
-	if len(waveform) == 0 {
-		return "▁▂▄▆▄▂▁▃▅▃▁"
-	}
-	step := len(waveform) / 32
-	if step < 1 {
-		step = 1
-	}
-	var out []rune
-	for i := 0; i < len(waveform) && len(out) < 32; i += step {
-		value := int(waveform[i])
-		if value > 100 {
-			value = 100
-		}
-		index := value * (len(blocks) - 1) / 100
-		out = append(out, blocks[index])
-	}
-	if len(out) == 0 {
-		return "▁▂▄▆▄▂▁"
-	}
-	return string(out)
-}
-
-func clearLayout(layout *qt.QLayout) {
-	for layout.Count() > 0 {
-		item := layout.TakeAt(0)
-		if item == nil {
-			continue
-		}
-		if widget := item.Widget(); widget != nil {
-			widget.DeleteLater()
-		}
-	}
-}
-
-type quoteWidget struct {
-	frame *qt.QFrame
-	text  *qt.QLabel
-}
-
-func quoteBlock(m store.Message, pairs []MentionPair, onJump func()) *quoteWidget {
-	frame := qt.NewQFrame2()
-	frame.SetObjectName(*qt.NewQAnyStringView3("quoteBlock"))
-	frame.SetAttribute(qt.WA_StyledBackground)
-	frame.SetCursor(qt.NewQCursor2(qt.PointingHandCursor))
-	frame.SetToolTip("Ir para a mensagem original")
-	frame.OnMousePressEvent(func(super func(event *qt.QMouseEvent), event *qt.QMouseEvent) {
-		if event.Button() == qt.LeftButton && onJump != nil {
-			onJump()
-			return
-		}
-		super(event)
-	})
-	frame.SetMaximumWidth(490)
-
-	sender := m.QuotedSender
-	if strings.TrimSpace(sender) == "" {
-		sender = "Mensagem citada"
-	}
-	if runes := []rune(sender); len(runes) > 26 {
-		sender = string(runes[:26]) + "…"
-	}
-	text := store.PlainText(m.QuotedText)
-	if strings.TrimSpace(text) == "" {
-		switch m.QuotedKind {
-		case "image":
-			text = "[imagem]"
-		case "video":
-			text = "[vídeo]"
-		case "voice", "audio":
-			text = "[áudio]"
-		case "document":
-			text = "[documento]"
-		case "sticker":
-			text = "[figurinha]"
-		default:
-			text = "[mídia]"
-		}
-	}
-	text = strings.ReplaceAll(text, "\n", " ")
-	if runes := []rune(text); len(runes) > 110 {
-		text = string(runes[:110]) + "…"
-	}
-
-	senderLabel := qt.NewQLabel3(sender)
-	senderLabel.SetObjectName(*qt.NewQAnyStringView3("quoteSender"))
-	senderLabel.SetWordWrap(false)
-	senderLabel.SetAttribute(qt.WA_TransparentForMouseEvents)
-
-	textLabel := qt.NewQLabel3(text)
-	textLabel.SetObjectName(*qt.NewQAnyStringView3("bubbleMeta"))
-	textLabel.SetWordWrap(false)
-	textLabel.SetMaximumWidth(320)
-	textLabel.SetAttribute(qt.WA_TransparentForMouseEvents)
-	if htmlText, ok := renderMessageHTML(text, pairs); ok && htmlText != "" {
-		textLabel.SetTextFormat(qt.RichText)
-		textLabel.SetText(htmlText)
-	}
-
-	layout := qt.NewQVBoxLayout2()
-	layout.SetContentsMargins(10, 5, 10, 5)
-	layout.SetSpacing(2)
-	layout.AddWidget(senderLabel.QWidget)
-	layout.AddWidget(textLabel.QWidget)
-	frame.SetLayout(layout.QLayout)
-	return &quoteWidget{frame: frame, text: textLabel}
-}
-
-func reactionSummary(reactions []store.Reaction) string {
-	if len(reactions) == 0 {
-		return ""
-	}
-	counts := map[string]int{}
-	var order []string
-	for _, r := range reactions {
-		if r.Emoji == "" {
-			continue
-		}
-		if counts[r.Emoji] == 0 {
-			order = append(order, r.Emoji)
-		}
-		counts[r.Emoji]++
-	}
-	var parts []string
-	for _, emoji := range order {
-		if counts[emoji] > 1 {
-			parts = append(parts, fmt.Sprintf("%s %d", emoji, counts[emoji]))
-		} else {
-			parts = append(parts, emoji)
-		}
-	}
-	return strings.Join(parts, "  ")
-}
-
-func cleanSenderName(name string) string {
-	if store.MeaningfulName(name) {
-		return strings.TrimSpace(name)
-	}
-	return ""
-}
-
-func bubbleSender(m store.Message) string {
-	if name := cleanSenderName(m.SenderName); name != "" {
-		return name
-	}
-	if m.SenderJID == "" {
-		return ""
-	}
-	user := jidUser(m.SenderJID)
-	if user == "" {
-		return ""
-	}
-	// Número que não está nos contatos: ~5511...
-	return "~" + user
-}
-
-func elideText(text string, max int) string {
-	runes := []rune(strings.TrimSpace(text))
-	if max <= 1 {
-		return ""
-	}
-	if len(runes) <= max {
-		return string(runes)
-	}
-	return string(runes[:max-1]) + "…"
-}
-
-func jidUser(jid string) string {
-	if i := strings.IndexByte(jid, '@'); i > 0 {
-		return jid[:i]
-	}
-	return jid
-}
-
-func metaText(m store.Message) string {
-	base := time.UnixMilli(m.Timestamp).Format("15:04")
-	if m.Starred {
-		base = "★ " + base
-	}
-	return base
-}
-
-// tickState devolve (duplo, lido) de acordo com o status.
-func tickState(status string) (bool, bool) {
-	switch status {
-	case "delivered":
-		return true, false
-	case "read", "played":
-		return true, true
-	case "sent":
-		return false, false
-	default:
-		return false, false
-	}
-}
-
-// tickMarks desenha os checks de enviado/entregue/lido.
-type tickMarks struct {
-	widget  *qt.QWidget
-	doubled bool
-	read    bool
-}
-
-func newTickMarks(doubled, read bool) *tickMarks {
-	widget := qt.NewQWidget2()
-	widget.SetFixedSize2(20, 12)
-	widget.SetAttribute(qt.WA_TransparentForMouseEvents)
-	ticks := &tickMarks{widget: widget, doubled: doubled, read: read}
-	widget.OnPaintEvent(func(super func(event *qt.QPaintEvent), event *qt.QPaintEvent) {
-		ticks.paint()
-	})
-	return ticks
-}
-
-func (t *tickMarks) paint() {
-	tm := theme.Current()
-	color := tm.MetaOut
-	if t.read {
-		color = "#8ed7ff"
-	}
-
-	painter := qt.NewQPainter2(t.widget.QPaintDevice)
-	painter.SetRenderHint2(qt.QPainter__Antialiasing, true)
-	pen := qt.NewQPen3(qt.NewQColor6(color))
-	pen.SetWidthF(1.5)
-	pen.SetCapStyle(qt.RoundCap)
-	pen.SetJoinStyle(qt.RoundJoin)
-	painter.SetPenWithPen(pen)
-
-	drawCheck := func(offsetX float64) {
-		painter.DrawLine2(int(offsetX+1), 6, int(offsetX+4), 10)
-		painter.DrawLine2(int(offsetX+4), 10, int(offsetX+10), 2)
-	}
-	if t.doubled {
-		drawCheck(0)
-		drawCheck(7)
-	} else {
-		drawCheck(2)
-	}
-	painter.End()
-}
-
-func (t *tickMarks) set(doubled, read bool) {
-	if t == nil {
-		return
-	}
-	if t.doubled == doubled && t.read == read {
-		return
-	}
-	t.doubled = doubled
-	t.read = read
-	t.widget.Update()
-}
-
-func (t *tickMarks) widgetOrNil() *qt.QWidget {
-	if t == nil {
-		return nil
-	}
-	return t.widget
-}
-
-func lastSeenText(ms int64) string {
-	t := time.UnixMilli(ms)
-	now := time.Now()
-	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
-		return fmt.Sprintf("visto por último hoje às %s", t.Format("15:04"))
-	}
-	return fmt.Sprintf("visto por último em %s às %s", t.Format("02/01"), t.Format("15:04"))
-}
-
-func bubbleWidth(content string) int {
-	longest := 0
-	for _, line := range strings.Split(content, "\n") {
-		if n := len([]rune(line)); n > longest {
-			longest = n
-		}
-	}
-	width := longest*8 + 26
-	if width < 96 {
-		return 96
-	}
-	if width > 500 {
-		return 500
-	}
-	return width
+	return text
 }

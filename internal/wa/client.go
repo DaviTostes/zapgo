@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/davitostes/zapgo/internal/config"
@@ -19,13 +20,14 @@ import (
 // clientSet agrupa o cliente whatsmeow e a pilha de chamadas. Os dois precisam
 // ser recriados juntos quando a sessão é descartada.
 type clientSet struct {
-	client *whatsmeow.Client
-	calls  *meowcaller.Client
-	device *store.Device
+	client    *whatsmeow.Client
+	calls     *meowcaller.Client
+	device    *store.Device
+	handlerID uint32
 }
 
 func openContainer(ctx context.Context, cfg *config.Config, logger waLog.Logger) (*sqlstore.Container, error) {
-	dsn := fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000", cfg.WADB)
+	dsn := fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000&_cache_size=-1500&_mmap_size=0", cfg.WADB)
 	container, err := sqlstore.New(ctx, "sqlite3", dsn, logger)
 	if err != nil {
 		return nil, fmt.Errorf("abrir sessão do WhatsApp: %w", err)
@@ -50,14 +52,19 @@ func (m *Manager) buildClient(ctx context.Context) error {
 	// Timeouts maiores para redes instáveis (3G/4G ruim, Wi-Fi oscilando).
 	tuneHTTPTransport()
 	cli.SetProxy(http.ProxyFromEnvironment)
-	cli.AddEventHandler(m.handleEvent)
+	handlerID := cli.AddEventHandler(func(raw any) {
+		m.handleClientEvent(cli, raw)
+	})
 	calls := meowcaller.NewClient(cli)
 	calls.OnIncomingCall(func(call *meowcaller.Call) {
-		m.registerCall(call, "in", normalizeJID(call.Peer()))
+		if !m.isCurrentClient(cli) {
+			return
+		}
+		m.registerCall(call, "in", m.canonicalChatJID(call.Peer()))
 	})
 
 	m.mu.Lock()
-	m.cs = &clientSet{client: cli, calls: calls, device: device}
+	m.cs = &clientSet{client: cli, calls: calls, device: device, handlerID: handlerID}
 	m.st.Paired = device.ID != nil
 	if device.ID != nil {
 		m.st.Phone = device.ID.User
@@ -69,25 +76,29 @@ func (m *Manager) buildClient(ctx context.Context) error {
 	return nil
 }
 
-var httpTuned bool
+func (m *Manager) isCurrentClient(cli *whatsmeow.Client) bool {
+	m.mu.RLock()
+	ok := m.cs != nil && m.cs.client == cli
+	m.mu.RUnlock()
+	return ok
+}
+
+var httpTuneOnce sync.Once
 
 // tuneHTTPTransport aumenta os timeouts de conexão usados pelo whatsmeow.
 func tuneHTTPTransport() {
-	if httpTuned {
-		return
-	}
-	httpTuned = true
-
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return
-	}
-	transport := base.Clone()
-	transport.DialContext = (&net.Dialer{
-		Timeout:   60 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}).DialContext
-	transport.TLSHandshakeTimeout = 30 * time.Second
-	transport.ResponseHeaderTimeout = 60 * time.Second
-	http.DefaultTransport = transport
+	httpTuneOnce.Do(func() {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return
+		}
+		transport := base.Clone()
+		transport.DialContext = (&net.Dialer{
+			Timeout:   60 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
+		transport.TLSHandshakeTimeout = 30 * time.Second
+		transport.ResponseHeaderTimeout = 60 * time.Second
+		http.DefaultTransport = transport
+	})
 }
