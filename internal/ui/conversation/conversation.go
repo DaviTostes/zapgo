@@ -176,6 +176,8 @@ type Screen struct {
 	mentionPopup     *qt.QListWidget
 	mentionPeople    []store.Participant
 	mentionFor       string
+	mentionPicks     map[string]string // nome inserido -> JID escolhido
+	mentionPicksFor  string
 	animTimer        *qt.QTimer
 
 	selectMode        bool

@@ -195,6 +195,14 @@ func (m *Manager) SendMediaQuoted(ctx context.Context, chatJID, filePath, captio
 		}
 	}
 
+	caption, mentions := m.EncodeMentions(chatJID, caption, nil)
+	if len(mentions) > 0 {
+		if ctxInfo == nil {
+			ctxInfo = &waE2E.ContextInfo{}
+		}
+		ctxInfo.MentionedJID = mentions
+	}
+
 	outgoing := buildOutgoingMessage(plan, up, caption, fileName, len(data), width, height, seconds, thumb, animated, ctxInfo)
 
 	resp, err := cs.client.SendMessage(ctx, jid, outgoing)
@@ -277,6 +285,7 @@ func (m *Manager) SendMediaQuoted(ctx context.Context, chatJID, filePath, captio
 		}
 		return msg, nil
 	}
+	_ = m.db.SetMentions(msg.ID, mentions)
 	if err := m.db.UpsertMedia(media); err != nil {
 		return store.Message{}, err
 	}

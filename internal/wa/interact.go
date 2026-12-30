@@ -209,9 +209,15 @@ func (m *Manager) EditMessage(ctx context.Context, chatJID, messageID, text stri
 		return err
 	}
 
-	outgoing := cs.client.BuildEdit(chat, types.MessageID(messageID), &waE2E.Message{
-		Conversation: proto.String(text),
-	})
+	text, mentions := m.editMentions(chatJID, messageID, text)
+	edited := &waE2E.Message{Conversation: proto.String(text)}
+	if len(mentions) > 0 {
+		edited = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String(text),
+			ContextInfo: &waE2E.ContextInfo{MentionedJID: mentions},
+		}}
+	}
+	outgoing := cs.client.BuildEdit(chat, types.MessageID(messageID), edited)
 	if _, err := cs.client.SendMessage(ctx, chat, outgoing); err != nil {
 		return fmt.Errorf("editar mensagem: %w", err)
 	}
@@ -219,9 +225,33 @@ func (m *Manager) EditMessage(ctx context.Context, chatJID, messageID, text stri
 	if err := m.db.UpdateMessageText(messageID, text, time.Now().UnixMilli()); err != nil {
 		return err
 	}
+	_ = m.db.SetMentions(messageID, mentions)
 	m.emitUpdated(chatJID, messageID)
 	m.emitChat(chatJID)
 	return nil
+}
+
+// editMentions resolve as menções do texto editado e preserva as originais que
+// continuam nele, mesmo de quem ainda não falou no grupo.
+func (m *Manager) editMentions(chatJID, messageID, text string) (string, []string) {
+	text, mentions := m.EncodeMentions(chatJID, text, nil)
+	seen := map[string]bool{}
+	for _, jid := range mentions {
+		seen[jid] = true
+	}
+	users := map[string]bool{}
+	for _, match := range numericMentionPattern.FindAllStringSubmatch(text, -1) {
+		users[match[1]] = true
+	}
+	if previous, err := m.db.MentionsForMessages([]string{messageID}); err == nil {
+		for _, jid := range previous[messageID] {
+			if !seen[jid] && users[mentionUser(jid)] {
+				seen[jid] = true
+				mentions = append(mentions, jid)
+			}
+		}
+	}
+	return text, mentions
 }
 
 // RevokeMessage apaga uma mensagem minha para todos.

@@ -261,23 +261,48 @@ func mentionLabel(person store.Participant) string {
 	return name
 }
 
+// currentMentionPicks devolve as menções escolhidas na conversa aberta.
+func (s *Screen) currentMentionPicks() map[string]string {
+	if s.mentionPicks == nil || s.mentionPicksFor != s.chat.JID {
+		s.mentionPicks = map[string]string{}
+		s.mentionPicksFor = s.chat.JID
+	}
+	return s.mentionPicks
+}
+
+// pickMentionName escolhe o texto a inserir e o associa ao JID. Usa o primeiro
+// nome; se ele já aponta para outra pessoa, usa o nome completo ou o número.
+func pickMentionName(picks map[string]string, fullName, jid string) string {
+	if jid == "" {
+		return ""
+	}
+	var options []string
+	if fields := strings.Fields(fullName); len(fields) > 0 {
+		options = append(options, fields[0], strings.Join(fields, " "))
+	}
+	for _, name := range append(options, jidUser(jid)) {
+		if current, exists := picks[name]; !exists || current == jid {
+			picks[name] = jid
+			return name
+		}
+	}
+	return ""
+}
+
 func (s *Screen) applyMentionItem(item *qt.QListWidgetItem) {
 	if item == nil || s.input == nil {
 		s.closeMentionPopup()
 		return
 	}
-	name := ""
+	fullName := ""
 	if nameValue := item.Data(257); nameValue != nil {
-		name = strings.TrimSpace(nameValue.ToString())
+		fullName = strings.TrimSpace(nameValue.ToString())
 	}
-	if fields := strings.Fields(name); len(fields) > 0 {
-		name = fields[0]
+	jid := ""
+	if jidValue := item.Data(256); jidValue != nil {
+		jid = jidValue.ToString()
 	}
-	if name == "" {
-		if jidValue := item.Data(256); jidValue != nil {
-			name = jidUser(jidValue.ToString())
-		}
-	}
+	name := pickMentionName(s.currentMentionPicks(), fullName, jid)
 	if name == "" {
 		s.closeMentionPopup()
 		return
@@ -340,6 +365,13 @@ func (s *Screen) sendCurrent() {
 		replyMsg = *s.replyTo
 	}
 
+	// O campo mostra "@Nome"; o WhatsApp só reconhece "@<usuário do JID>".
+	outText := text
+	var mentions []string
+	if isGroup {
+		outText, mentions = s.mgr.EncodeMentions(chatJID, text, s.currentMentionPicks())
+	}
+
 	restoredDraft := ""
 	hadSavedDraft := s.hasSavedDraft
 	if hadSavedDraft {
@@ -368,7 +400,7 @@ func (s *Screen) sendCurrent() {
 
 	tempID := ""
 	if editID == "" {
-		tempID = s.addOptimistic(text, replyMsg)
+		tempID = s.addOptimistic(outText, replyMsg)
 	}
 
 	go func() {
@@ -378,13 +410,9 @@ func (s *Screen) sendCurrent() {
 		var sentMsg store.Message
 		var err error
 		if editID != "" {
-			err = s.mgr.EditMessage(ctx, chatJID, editID, text)
+			err = s.mgr.EditMessage(ctx, chatJID, editID, outText)
 		} else {
-			var mentions []string
-			if isGroup {
-				mentions = s.mgr.MentionJIDs(chatJID, text)
-			}
-			sentMsg, err = s.mgr.SendTextQuotedMentions(ctx, chatJID, text, replyID, mentions)
+			sentMsg, err = s.mgr.SendTextQuotedMentions(ctx, chatJID, outText, replyID, mentions)
 		}
 		if err == nil {
 			if tempID != "" {
@@ -530,7 +558,7 @@ func (s *Screen) setReply(m store.Message) {
 		s.clearComposerMode()
 	}
 	s.replyTo = &m
-	snippet := strings.ReplaceAll(m.Content(), "\n", " ")
+	snippet := strings.ReplaceAll(s.mgr.ResolveMentionsText(m.Content()), "\n", " ")
 	if runes := []rune(snippet); len(runes) > 70 {
 		snippet = string(runes[:70]) + "…"
 	}
@@ -550,7 +578,7 @@ func (s *Screen) setEdit(m store.Message) {
 	}
 	s.replyTo = nil
 	s.editTo = &m
-	snippet := strings.ReplaceAll(m.Content(), "\n", " ")
+	snippet := strings.ReplaceAll(s.mgr.ResolveMentionsText(m.Content()), "\n", " ")
 	if runes := []rune(snippet); len(runes) > 70 {
 		snippet = string(runes[:70]) + "…"
 	}
@@ -561,7 +589,9 @@ func (s *Screen) setEdit(m store.Message) {
 	s.placeToast()
 	s.schedulePlace()
 	s.fillingInput = true
-	s.input.SetPlainText(m.Text)
+	editable, picks := s.mgr.DecodeMentions(m.ChatJID, m.Text, s.currentMentionPicks())
+	s.mentionPicks = picks
+	s.input.SetPlainText(editable)
 	s.fillingInput = false
 	s.resizeComposer()
 	s.input.SetFocus()
@@ -720,6 +750,7 @@ func (s *Screen) confirmAndSendMedia(paths []string, temp bool) {
 	}
 
 	chatJID := s.chat.JID
+	caption, _ = s.mgr.EncodeMentions(chatJID, caption, s.currentMentionPicks())
 	replyID := ""
 	if s.replyTo != nil {
 		replyID = s.replyTo.ID
